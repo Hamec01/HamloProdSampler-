@@ -376,6 +376,9 @@ void HPSamplerProcessor::loadSource(int slot, const juce::File& file)
 
 void HPSamplerProcessor::clearSource(int slot)
 {
+    stems.forget(slot);
+    loaderData[(size_t) slot] = originalData[(size_t) slot] = nullptr; // before the edit: its change handler looks at them
+    stemMixApplied[(size_t) slot] = 0;
     project.edit("Clear SRC " + juce::String(slot + 1), [&](ProjectState& s)
     {
         for (int i = 0; i < kNumPads; ++i)
@@ -481,6 +484,9 @@ void HPSamplerProcessor::updateStemMix(int slot)
 {
     const auto orig = originalData[(size_t) slot];
     if (orig == nullptr) return;
+    // the slot was cleared / holds another file (also the moment CLEAR runs): never put the old audio back - that
+    // was a change that called this again, for ever (stack overflow on CLEAR of a source)
+    if (project.state().sources[(size_t) slot].id != orig->id) return;
     const uint64_t want = stemMixKey(slot);
     if (want == 0 && !stemMixBusy[(size_t) slot])
     {

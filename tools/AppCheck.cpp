@@ -377,6 +377,36 @@ int main(int argc, char** argv)
     wavF.deleteFile();
     proc->ui.inspectorOpen = false; proc->ui.view = -1; ed->setSize(1440, 880); ed.reset(); ed.reset(proc->createEditor()); ed->setSize(1440, 880);
     shot("main_drag.png");
+
+    // clearing a whole bank (BANK menu / inspector) and a whole source while MAIN plays and the bank is edited
+    {
+        const auto sd2 = proc->project.sourceDataForSlot(0);
+        const int64_t len = sd2 ? sd2->numFrames : 0;
+        for (int p = 0; p < 13 && len > 0; ++p) proc->assignToPad(p, 0, len * p / 14, len * (p + 1) / 14);
+        proc->project.edit("notes", [](ProjectState& s)
+        {
+            s.events.clear();
+            for (int p = 0; p < 13; ++p) { PatternEvent e; e.id = newId(); e.pad = p; e.tick = p * 240; e.length = 960; s.events.push_back(e); }
+        });
+        blocks(4); pump(1500); blocks(4);
+        proc->ui.editBank = 0; proc->ui.selectedPad = 0; proc->ui.inspectorOpen = true; proc->listenersChanged();
+        pump(100);
+        proc->playMain(0); blocks(40); pump(50);
+        proc->triggerPad(3, 0.9f, 1); blocks(4);
+        const int n = proc->clearBank(0);
+        CHECK(n == 13, "bank cleared: " + juce::String(n));
+        for (int i = 0; i < 10; ++i) { blocks(8); pump(30); shot("after_clear_bank.png"); }
+        proc->releasePad(3, 1);
+        proc->project.undo(); blocks(4); pump(1500); blocks(40);
+        CHECK(proc->project.state().pads[12].assigned, "undo brings the bank back");
+        proc->ui.view = 0; proc->listenersChanged(); pump(50);
+        proc->clearSource(0);
+        CHECK(proc->project.sourceDataForSlot(0) == nullptr && proc->project.padsUsingSource(0).empty(), "CLEAR of a source (no endless loop)");
+        for (int i = 0; i < 10; ++i) { blocks(8); pump(30); shot("after_clear_src.png"); }
+        proc->project.undo(); blocks(4); pump(1500); blocks(20); shot("after_undo_src.png");
+        proc->stop(); blocks(4);
+        proc->ui.editBank = -1;
+    }
     ed.reset();
     std::cout << (checks - failures) << "/" << checks << " app checks passed\n";
     return failures ? 1 : 0;
