@@ -213,6 +213,7 @@ private:
         float hpG = 0, hpK = 0, hpA = 1, lpG = 0, lpK = 0, lpA = 1;
         float hpHz = -1.0f, lpHz = -1.0f; // the cutoffs the coefficients are for
         bool useHp = false, useLp = false;
+        float chaseGain = 1.0f, chaseStep = 0.0f; // a note joined in the middle fades in (no click)
     };
     struct Cmd
     {
@@ -224,10 +225,10 @@ private:
         int64_t a = 0, b = 0;
         bool flag = false;
     };
-    struct Ev { int offset; uint8_t kind; int pad; float vel; uint32_t token; }; // kind 0=off,1=on,2=click
+    struct Ev { int offset; uint8_t kind; int pad; float vel; uint32_t token; double skip = 0.0; }; // kind 0=off,1=on,2=click; skip: frames into the sound (chase)
 
     void pushCmd(const Cmd& c);
-    void noteOn(const EngineSnapshot& s, int pad, float vel, uint32_t token, bool live);
+    void noteOn(const EngineSnapshot& s, int pad, float vel, uint32_t token, bool live, double skip = 0.0);
     void noteOff(const EngineSnapshot& s, int pad, uint32_t token);
     void fadeVoice(Voice& v, float seconds = 0.004f);
     void releaseVoice(Voice& v, const EnginePad& p);
@@ -261,6 +262,7 @@ private:
     // transport
     bool internalPlaying = false;
     double internalTick = 0.0;    // absolute ticks
+    bool chasePending = false;    // MAIN (re)starts: notes that began before the position sound from their middle
     double countInEnd = 0.0;      // internal play: the count-in bar ends here (the position PLAY started from)
     double blockStartTick = 0.0;  // absolute ticks at block start
     double ticksPerSample = 0.0;

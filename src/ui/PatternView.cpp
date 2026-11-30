@@ -415,6 +415,50 @@ void LaneCanvas::stopAudition()
 // LaneCanvas: painting
 // =============================================================================================
 
+// The part of the sample the note plays, drawn inside it (and over its audible tail), at the tempo it plays at.
+void LaneCanvas::drawNoteWave(juce::Graphics& g, const Placed& p, const PatternEvent& e, const Pad& pad)
+{
+    if (!pad.assigned || pad.end <= pad.start || p.trig.getHeight() < 8.0f) return;
+    const auto d = owner.proc.project.sourceDataForSlot(pad.src);
+    if (d == nullptr || d->peaks.maxs.empty() || d->peaks.framesPerPeak <= 0) return;
+    const auto& st = owner.proc.project.state();
+    const double soundTicks = owner.proc.padSoundSeconds(e.pad) * st.settings.bpm / 60.0 * kPPQ;
+    if (soundTicks <= 1.0) return;
+    const double x0 = tickToX((double) e.tick);
+    const double soundPx = tickToX((double) e.tick + soundTicks) - x0;
+    if (soundPx < 2.0) return;
+    const bool loops = pad.s.loop && effectivePlayMode(pad, st.settings) != PlayMode::OneShot;
+    const float right = std::max(p.trig.getRight(), p.tail.getRight());
+    const int xa = std::max(kLabelW, (int) std::floor(p.trig.getX()));
+    const int xb = std::min(getWidth(), (int) std::ceil(right));
+    if (xb <= xa) return;
+
+    const auto& P = d->peaks;
+    const int64_t np = (int64_t) P.maxs.size();
+    const double len = (double) (pad.end - pad.start);
+    const double framesPerPx = len / soundPx;
+    const float cy = p.trig.getCentreY(), half = p.trig.getHeight() * 0.5f - 2.0f;
+    const auto col = e.muted ? theme::textDim : st.sources[(size_t) pad.src].colour;
+    for (int x = xa; x < xb; ++x)
+    {
+        double frac = ((double) x - x0) / soundPx;
+        if (frac < 0.0) continue;
+        if (frac >= 1.0) { if (!loops) break; frac -= std::floor(frac); }
+        const double f0 = pad.s.reverse ? (double) pad.end - (frac * len) - framesPerPx : (double) pad.start + frac * len;
+        int64_t i0 = (int64_t) (std::max(0.0, f0) / P.framesPerPeak);
+        int64_t i1 = (int64_t) (std::max(0.0, f0 + framesPerPx) / P.framesPerPeak);
+        i0 = juce::jlimit<int64_t>(0, np - 1, i0);
+        i1 = juce::jlimit<int64_t>(i0, np - 1, i1);
+        const int64_t step = std::max<int64_t>(1, (i1 - i0) / 24);
+        float lo = 0.0f, hi = 0.0f;
+        for (int64_t i = i0; i <= i1; i += step) { lo = std::min(lo, P.mins[(size_t) i]); hi = std::max(hi, P.maxs[(size_t) i]); }
+        const bool inTrig = (float) x < p.trig.getRight();
+        g.setColour(inTrig ? theme::screen.withAlpha(e.muted ? 0.3f : 0.45f) : col.withAlpha(e.muted ? 0.2f : 0.5f));
+        const float y0 = cy - juce::jlimit(0.0f, 1.0f, hi) * half, y1 = cy - juce::jlimit(-1.0f, 0.0f, lo) * half;
+        g.drawVerticalLine(x, y0, std::max(y0 + 1.0f, y1));
+    }
+}
+
 void LaneCanvas::drawNotes(juce::Graphics& g)
 {
     const auto& st = owner.proc.project.state();
@@ -432,6 +476,7 @@ void LaneCanvas::drawNotes(juce::Graphics& g)
         }
         g.setColour(e.muted ? col.withAlpha(0.3f) : sel ? col.brighter(0.3f) : col.withAlpha(0.35f + 0.6f * e.velocity));
         g.fillRoundedRectangle(p.trig, 3.0f);
+        drawNoteWave(g, p, e, pad);
         g.setColour(sel ? juce::Colours::white : col.brighter(0.4f));
         g.drawRoundedRectangle(p.trig, 3.0f, sel ? 2.0f : 1.0f);
         g.setColour(juce::Colours::black.withAlpha(0.35f)); // resize grip on the right end

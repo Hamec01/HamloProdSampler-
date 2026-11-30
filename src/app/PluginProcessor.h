@@ -34,6 +34,9 @@ struct UiState
         std::vector<ChopCandidate> candidates;
         int selectedCandidate = -1;
         int64_t rangeFrom = -1, rangeTo = -1; // range of the last chop run (a clicked candidate is not a new range)
+        int spotRound = 0;                    // FIND SPOTS clicked again on the same range: next round
+        std::vector<int64_t> spotShown;       // starts already offered by the earlier rounds
+        juce::String spotKey;                 // range + focus + count of those rounds
     };
     std::array<SrcView, kNumSources> src;
     SnapMode snap = SnapMode::Transient;
@@ -150,6 +153,8 @@ public:
     bool exportMidi(const juce::File& f, juce::String& error);
     // A file to drop into the DAW. It stays on disk (Documents/HamloProd/HPSAMPLER/Drag): the DAW project refers to it.
     juce::File writeDragFile(bool midi, juce::String& error, int onlySource = -1);
+    // one pad as heard (project tempo / key, pad gain + pan, fades): the WAV a pad dragged into the DAW drops
+    juce::File writePadDragFile(int pad, juce::String& error);
     void renderResult(); // RESULT view (offline, message thread is fine for short loops)
     std::shared_ptr<juce::AudioBuffer<float>> resultAudio;
     uint64_t resultRevision = 0;

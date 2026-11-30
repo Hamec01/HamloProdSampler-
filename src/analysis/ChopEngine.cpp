@@ -234,6 +234,17 @@ std::vector<ChopCandidate> ChopEngine::findSpots(const SourceData& data, int64_t
             add(phraseSpots(data, from, to, p), 0.85f);
             break;
     }
+    if (p.round > 0)
+    {
+        juce::Random rnd((juce::int64) p.round * 7919 + from);
+        const int64_t near = (int64_t) (0.08 * data.sampleRate);
+        for (auto& c : all)
+        {
+            c.score *= 0.6f + 0.4f * rnd.nextFloat();
+            for (const int64_t a : p.avoid)
+                if (std::abs(c.start - a) <= near) { c.score *= 0.05f; break; }
+        }
+    }
     return suppress(std::move(all), juce::jlimit(1, kNumPads, p.maxSpots));
 }
 

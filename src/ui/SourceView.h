@@ -38,6 +38,7 @@ private:
     int64_t snapped(double frame, bool force = false) const;
     int candidateAt(juce::Point<int> p, int& edge) const; // edge: -1 start, 1 end, 0 body
     int padRegionAt(juce::Point<int> p) const;
+    bool startOnlySelection() const; // LEN: TO END click: only a start marker, the region runs to the end
     void showContextMenu(const juce::MouseEvent&);
 
     SourceView& owner;
@@ -96,7 +97,7 @@ private:
     void updateHeader();
     void showBpmMenu();
     void showKeyMenu();
-    void runChopTool();
+    void runChopTool(bool again = false); // again: FIND clicked (FIND SPOTS brings other spots each time)
     void chopParamChanged();      // live: the candidates follow the tool's settings
     juce::String chopHint() const;
     void mapToPads(int fromPad, bool replace);

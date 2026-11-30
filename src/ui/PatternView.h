@@ -101,6 +101,7 @@ private:
     int padForRow(const Row& r) const;
     void dragNav(int x);
     void drawNotes(juce::Graphics&);
+    void drawNoteWave(juce::Graphics&, const Placed&, const PatternEvent&, const Pad&);
     void drawVelocity(juce::Graphics&);
     void drawNav(juce::Graphics&);
     struct Orig { juce::String id; int64_t tick; int64_t length; int pad; };

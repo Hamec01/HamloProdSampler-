@@ -1086,6 +1086,50 @@ juce::File HPSamplerProcessor::writeDragFile(bool midi, juce::String& error, int
     return ok ? f : juce::File();
 }
 
+juce::File HPSamplerProcessor::writePadDragFile(int pad, juce::String& error)
+{
+    if (pad < 0 || pad >= kNumPads || !project.state().pads[(size_t) pad].assigned) { error = "The pad is empty"; return {}; }
+    renderer.finish(30000); // a pad that is still being rendered at the new tempo / key
+    const PadSound* snd = engine.padSound(pad);
+    if (snd == nullptr || snd->audio.getNumSamples() < 2) { error = "The pad has no sound yet"; return {}; }
+    const auto& st = project.state();
+    const auto& p = st.pads[(size_t) pad];
+    const auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("HamloProd/HPSAMPLER/Drag");
+    if (!dir.createDirectory()) { error = "Cannot create " + dir.getFullPathName(); return {}; }
+
+    const int n = snd->audio.getNumSamples();
+    juce::AudioBuffer<float> out(2, n);
+    const auto snap = buildSnapshot();
+    const auto& ep = snap->pads[(size_t) pad];
+    const float* inL = snd->audio.getReadPointer(0);
+    const float* inR = snd->audio.getReadPointer(snd->audio.getNumChannels() > 1 ? 1 : 0);
+    float* L = out.getWritePointer(0);
+    float* R = out.getWritePointer(1);
+    const int fadeIn = snd->fadeIn, fadeOut = snd->fadeOut;
+    for (int i = 0; i < n; ++i)
+    {
+        float g = 1.0f;
+        if (i < fadeIn) g *= (float) i / (float) fadeIn;
+        if (n - i <= fadeOut) g *= (float) (n - i - 1) / (float) fadeOut;
+        L[i] = inL[i] * g * ep.gainL;
+        R[i] = inR[i] * g * ep.gainR;
+    }
+
+    juce::String name = padLabel(pad);
+    if (p.name.isNotEmpty()) name << " " << p.name;
+    name << " " << juce::String(st.settings.bpm, std::abs(st.settings.bpm - std::round(st.settings.bpm)) < 0.05 ? 0 : 1) << " BPM";
+    if (st.settings.key.known()) name << " " << st.settings.key.label();
+    const auto f = dir.getNonexistentChildFile(juce::File::createLegalFileName(name), ".wav", false);
+    std::unique_ptr<juce::FileOutputStream> stream(f.createOutputStream());
+    if (stream == nullptr) { error = "Cannot write " + f.getFullPathName(); return {}; }
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(stream.get(), snd->sampleRate, 2, 24, {}, 0));
+    if (w == nullptr) { error = "WAV writer failed"; return {}; }
+    stream.release();
+    w->writeFromAudioSampleBuffer(out, 0, n);
+    return f;
+}
+
 void HPSamplerProcessor::renderResult()
 {
     if (project.state().events.empty()) { resultAudio.reset(); resultRevision = project.revision(); return; }

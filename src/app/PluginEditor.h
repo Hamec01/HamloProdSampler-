@@ -41,6 +41,8 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress&) override;
+    // a pad dragged out of the plug-in (into the DAW) drops its sound as a WAV
+    bool shouldDropFilesWhenDraggedExternally(const juce::DragAndDropTarget::SourceDetails&, juce::StringArray& files, bool& canMoveFiles) override;
 
 private:
     // Listener calls only mark what changed; the refresh runs once per message-loop pass (a knob drag or a

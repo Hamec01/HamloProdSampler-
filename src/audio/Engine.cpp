@@ -157,7 +157,7 @@ void Engine::releaseVoice(Voice& v, const EnginePad& p)
     v.relStep = std::max(v.env / (float) (std::max(0.001f, p.releaseS) * sr), 1.0e-6f);
 }
 
-void Engine::noteOn(const EngineSnapshot& s, int pad, float vel, uint32_t token, bool live)
+void Engine::noteOn(const EngineSnapshot& s, int pad, float vel, uint32_t token, bool live, double skip)
 {
     juce::ignoreUnused(live);
     if (pad < 0 || pad >= kNumPads) return;
@@ -216,6 +216,13 @@ void Engine::noteOn(const EngineSnapshot& s, int pad, float vel, uint32_t token,
     snd->users.fetch_add(1);
     padVoices[(size_t) pad].fetch_add(1);
     v.pos = 0.0;
+    if (skip > 0.0)
+    {
+        const double len = (double) snd->audio.getNumSamples();
+        v.pos = p.loop && p.mode != PlayMode::OneShot ? std::fmod(skip, len) : std::min(skip, len - 1.0);
+        v.chaseGain = 0.0f;
+        v.chaseStep = 1.0f / (float) (0.004 * sr);
+    }
     v.vel = juce::jlimit(0.0f, 1.0f, vel);
     v.token = token;
     v.order = voiceOrder++;
@@ -289,8 +296,10 @@ void Engine::renderVoices(float* L, float* R, int n, const EngineSnapshot& s)
                 svfTick(xl, v.lpG, v.lpK, v.lpA, v.lp[0].ic1, v.lp[0].ic2, lp, hp); xl = lp;
                 svfTick(xr, v.lpG, v.lpK, v.lpA, v.lp[1].ic1, v.lp[1].ic2, lp, hp); xr = lp;
             }
-            L[i] += xl * v.env * gl;
-            R[i] += xr * v.env * gr;
+            float env = v.env;
+            if (v.chaseGain < 1.0f) { v.chaseGain = std::min(1.0f, v.chaseGain + v.chaseStep); env *= v.chaseGain; }
+            L[i] += xl * env * gl;
+            R[i] += xr * env * gr;
             v.pos += 1.0;
         }
     }
@@ -490,6 +499,7 @@ void Engine::process(juce::AudioBuffer<float>& out, juce::MidiBuffer& midi, cons
                     for (auto& o : offs) o.active = false;
                     stopPreviewNow();
                     internalPlaying = true;
+                    chasePending = true;
                     if (c.flag) { internalTick = (double) c.a; countInEnd = (double) c.b; }
                     lastEndTick = internalTick;
                     break;
@@ -584,6 +594,8 @@ void Engine::process(juce::AudioBuffer<float>& out, juce::MidiBuffer& midi, cons
     const bool jumped = playing && wasPlaying && std::abs(startTick - lastEndTick) > 4.0;
     if ((!playing && wasPlaying) || jumped || hostDriving != wasHostDriving) releaseSequenced();
     if (playing && (!wasPlaying || hostDriving != wasHostDriving)) ++pass;
+    if (playing && (!wasPlaying || jumped || hostDriving != wasHostDriving)) chasePending = true;
+    if (!playing) chasePending = false;
     if (!playing || !wasPlaying || jumped) for (auto& x : recents) x.pad = -1;
 
     const bool rec = playing && (recording.load()
@@ -626,6 +638,65 @@ void Engine::process(juce::AudioBuffer<float>& out, juce::MidiBuffer& midi, cons
             }
         // pattern events (loop of loopTicks)
         const double L = (double) loopTicks;
+        // chase: PLAY from the middle of a note (or the DAW starting / jumping there) plays that note from
+        // where the position is in it, not silence until the next note
+        const double chaseAt = hostDriving ? startTick : std::max(startTick, countInEnd);
+        if (chasePending && !patternAudible) chasePending = false;
+        if (chasePending && chaseAt < endTick)
+        {
+            chasePending = false;
+            const double base = std::floor(chaseAt / L) * L;
+            struct Ch { size_t ei; double t; };
+            std::array<Ch, 128> ch {};
+            int nch = 0;
+            for (size_t ei = 0; ei < s.events.size(); ++ei)
+            {
+                const auto& e = s.events[ei];
+                if (e.pad < 0 || e.pad >= kNumPads) continue;
+                double t = base + (double) e.tick;
+                const int64_t inSixteenth = e.tick % (kPPQ / 2);
+                if (s.swing > 0.0f && std::abs(inSixteenth - kPPQ / 4) <= 8) t += s.swing * (kPPQ / 6.0);
+                if (t >= chaseAt) break;
+                const auto& p = s.pads[(size_t) e.pad];
+                const PadSound* snd = sounds[(size_t) e.pad].get();
+                if (!p.assigned || snd == nullptr || p.mode == PlayMode::Toggle) continue;
+                const double soundTicks = (double) snd->audio.getNumSamples() * ticksPerSample;
+                const bool loops = p.loop && p.mode != PlayMode::OneShot;
+                double until = t + soundTicks;
+                if (p.mode == PlayMode::Gate) until = loops ? t + (double) e.length : std::min(until, t + (double) e.length);
+                if (until <= chaseAt + 1.0) continue;
+                if (nch < (int) ch.size()) ch[(size_t) nch++] = { ei, t };
+            }
+            const int off0 = (int) ((chaseAt - startTick) / ticksPerSample);
+            for (int i = 0; i < nch; ++i)
+            {
+                const auto& e = s.events[ch[(size_t) i].ei];
+                const auto& p = s.pads[(size_t) e.pad];
+                bool cutLater = false; // a later note before the position would have cut it
+                for (int j = i + 1; j < nch && !cutLater; ++j)
+                {
+                    const auto& f = s.events[ch[(size_t) j].ei];
+                    const auto& q = s.pads[(size_t) f.pad];
+                    cutLater = (f.pad == e.pad && q.repeat == RepeatMode::Retrigger) || s.mono == MonoMode::All
+                            || (s.mono == MonoMode::PerSource && q.src == p.src)
+                            || (q.choke > 0 && f.pad != e.pad && q.choke == p.choke);
+                }
+                if (cutLater) continue;
+                const uint32_t token = kSeqToken | (uint32_t) (ch[(size_t) i].ei & 0xffff);
+                if (nev < (int) evs.size())
+                {
+                    evs[(size_t) nev++] = { juce::jlimit(0, n - 1, off0), 1, e.pad, e.velocity, token,
+                                            (chaseAt - ch[(size_t) i].t) / ticksPerSample };
+                }
+                if (p.mode == PlayMode::Gate)
+                {
+                    const double offTick = ch[(size_t) i].t + (double) std::max<int64_t>(1, e.length);
+                    if (offTick < endTick) addEv((int) ((offTick - startTick) / ticksPerSample), 0, e.pad, 0.0f, token);
+                    else
+                        for (auto& o : offs) if (!o.active) { o = { true, e.pad, token, offTick }; break; }
+                }
+            }
+        }
         // no epsilon on the block end: a block ending a hair after a loop start (rounding of the running tick) has to
         // look into the next loop, or that loop's first note is lost (t < endTick below keeps the block end exclusive)
         const int64_t k0 = (int64_t) std::floor(startTick / L), k1 = (int64_t) std::floor(endTick / L);
@@ -721,7 +792,7 @@ void Engine::process(juce::AudioBuffer<float>& out, juce::MidiBuffer& midi, cons
             const bool fromDaw = hostDriving && (e.token & kMidiToken) != 0;
             const bool muted = fromDaw && ((s.hostPlays == HostPlays::Main && !rec)
                                            || (s.hostPlays != HostPlays::DawNotes && !gated && playedByMain(e.pad, currentLoopTick(e.offset))));
-            if (!muted) noteOn(s, e.pad, e.vel, e.token, live);
+            if (!muted) noteOn(s, e.pad, e.vel, e.token, live, e.skip);
             if (live && !fromDaw && e.pad >= 0) livePad.store(e.pad);
             if (report) pushHit(RecordedHit::On, e, rec);
         }

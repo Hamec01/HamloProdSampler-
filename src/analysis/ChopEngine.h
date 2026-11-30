@@ -27,6 +27,10 @@ struct SpotParams
     double minSeconds = 0.12;
     double maxSeconds = 4.0;
     float  sensitivity = 0.5f; // 0..1, higher = more spots
+    // FIND again: `round` > 0 shuffles the ranking (seeded, repeatable) and pushes spots whose start is in `avoid`
+    // (already shown) to the back, so every click brings other moments
+    int    round = 0;
+    std::vector<int64_t> avoid;
 };
 
 // Snap modes for boundaries in the source view.

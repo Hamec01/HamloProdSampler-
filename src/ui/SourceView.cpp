@@ -291,7 +291,23 @@ void WaveCanvas::paint(juce::Graphics& g)
     }
 
     // selection
-    if (v.selStart >= 0 && v.selEnd > v.selStart)
+    if (startOnlySelection())
+    {
+        // LEN: TO END click: only the start point is marked (the pad plays from here to the end of the file)
+        const float x0 = (float) frameToX((double) v.selStart);
+        const float top = (float) wave.getY(), bot = (float) wave.getBottom();
+        g.setColour(juce::Colours::white);
+        g.fillRect(juce::Rectangle<float>(x0 - 1, top, 2.0f, bot - top));
+        juce::Path h;
+        h.addTriangle(x0, top, x0 + 11, top + 6, x0, top + 12);
+        h.addTriangle(x0, bot, x0 + 11, bot - 6, x0, bot - 12);
+        g.fillPath(h);
+        g.setFont(theme::ui(11.0f, true));
+        g.setColour(juce::Colours::white.withAlpha(0.7f));
+        g.drawText("START -> to the end   Enter = next free pad", juce::Rectangle<float>(x0 + 14, top + 1, 300.0f, 14.0f).toNearestInt(),
+                   juce::Justification::centredLeft);
+    }
+    else if (v.selStart >= 0 && v.selEnd > v.selStart)
     {
         const float x0 = (float) frameToX((double) v.selStart), x1 = (float) frameToX((double) v.selEnd);
         g.setColour(juce::Colours::white.withAlpha(0.13f));
@@ -469,12 +485,22 @@ int WaveCanvas::padRegionAt(juce::Point<int> p) const
     return -1;
 }
 
+bool WaveCanvas::startOnlySelection() const
+{
+    const auto d = owner.data();
+    const auto& v = owner.view();
+    return d != nullptr && owner.proc.ui.chopLength == LengthMode::ToEnd && owner.editingPad() < 0 && v.selectedCandidate < 0
+        && v.selStart >= 0 && v.selEnd >= d->numFrames && v.selStart < d->numFrames - 1;
+}
+
 void WaveCanvas::mouseMove(const juce::MouseEvent& e)
 {
     const auto& v = owner.view();
     auto cursor = juce::MouseCursor::NormalCursor;
     int edge = 0;
     if (candidateAt(e.getPosition(), edge) >= 0 && edge != 0) cursor = juce::MouseCursor::LeftRightResizeCursor;
+    else if (waveArea().contains(e.getPosition()) && startOnlySelection())
+        cursor = std::abs(e.x - frameToX((double) v.selStart)) <= 6 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::IBeamCursor;
     else if (waveArea().contains(e.getPosition()) && v.selStart >= 0)
     {
         const double x0 = frameToX((double) v.selStart), x1 = frameToX((double) v.selEnd);
@@ -546,7 +572,12 @@ void WaveCanvas::mouseDown(const juce::MouseEvent& e)
     if (candBand().contains(p)) return;
 
     const double f = xToFrame(p.x);
-    if (v.selStart >= 0 && v.selEnd > v.selStart)
+    if (startOnlySelection())
+    {
+        if (std::abs(p.x - frameToX((double) v.selStart)) <= 6) { drag = Drag::SelStart; return; }
+        // anywhere else: a click sets a new start, a drag makes a normal region
+    }
+    else if (v.selStart >= 0 && v.selEnd > v.selStart)
     {
         const double x0 = frameToX((double) v.selStart), x1 = frameToX((double) v.selEnd);
         if (std::abs(p.x - x0) <= 6) { drag = Drag::SelStart; return; }
@@ -878,7 +909,7 @@ SourceView::SourceView(HPSamplerProcessor& p) : proc(p)
     hearBtn.setClickingTogglesState(true);
     hearBtn.setTooltip("Listen to the sample the way pads will play it: at the project tempo and key");
     hearBtn.onClick = [this] { proc.ui.hearFitted = hearBtn.getToggleState(); proc.updateFit(); refresh(); };
-    runBtn.onClick = [this] { runChopTool(); };
+    runBtn.onClick = [this] { runChopTool(true); };
     mapBtn.setTooltip("Put all chops on the free pads of this bank and on (one click, Undo-able). Occupied pads are never overwritten.");
     mapBtn.onClick = [this]
     {
@@ -1373,7 +1404,7 @@ void SourceView::nudge(bool end, int64_t ms)
     else proc.engine.previewRange(slot, v.selStart, std::min<int64_t>(v.selEnd, v.selStart + (int64_t) (0.4 * d->sampleRate)), false);
 }
 
-void SourceView::runChopTool()
+void SourceView::runChopTool(bool again)
 {
     const auto d = data();
     if (d == nullptr) return;
@@ -1384,6 +1415,7 @@ void SourceView::runChopTool()
     else v.selStart = v.selEnd = -1;
     const bool hasSel = v.rangeFrom >= 0 && v.rangeTo > v.rangeFrom;
     const int64_t from = hasSel ? v.rangeFrom : 0, to = hasSel ? v.rangeTo : d->numFrames;
+    const int prevTool = lastRunTool;
     lastRunTool = toolBox.getSelectedId();
     juce::String note;
     const auto g = grid();
@@ -1396,7 +1428,31 @@ void SourceView::runChopTool()
         const int f = focusBox.getSelectedId();
         p.focus = f == 2 ? SpotFocus::Attack : f == 3 ? SpotFocus::Tonal : f == 4 ? SpotFocus::Phrase : SpotFocus::Hybrid;
         p.maxSpots = (int) amount.getValue();
+        // the same range + focus + count clicked again: the next round avoids what was offered before
+        const juce::String key = juce::String(from) + ":" + juce::String(to) + ":" + juce::String(f) + ":" + juce::String(p.maxSpots);
+        if (key != v.spotKey) { v.spotKey = key; v.spotRound = 0; v.spotShown.clear(); }
+        else if (again && !v.candidates.empty() && prevTool == 1)
+        {
+            for (const auto& x : v.candidates) v.spotShown.push_back(x.start);
+            ++v.spotRound;
+        }
+        p.round = v.spotRound;
+        p.avoid = v.spotShown;
+        p.sensitivity = std::min(0.95f, 0.5f + 0.08f * (float) v.spotRound); // later rounds look at weaker moments too
         c = ChopEngine::findSpots(*d, from, to, p, g);
+        // everything was offered already: start a new cycle (shuffled again)
+        int fresh = 0;
+        const int64_t near = (int64_t) (0.08 * d->sampleRate);
+        for (const auto& x : c)
+            fresh += std::none_of(v.spotShown.begin(), v.spotShown.end(), [&](int64_t a) { return std::abs(x.start - a) <= near; }) ? 1 : 0;
+        if (v.spotRound > 0 && fresh < std::max(1, (int) c.size() / 3))
+        {
+            v.spotShown.clear();
+            p.avoid.clear();
+            c = ChopEngine::findSpots(*d, from, to, p, g);
+            note = "all spots offered - new mix";
+        }
+        else if (v.spotRound > 0) note = "round " + juce::String(v.spotRound + 1) + ", " + juce::String(fresh) + " new";
         if (c.empty()) proc.setStatus("No confident spots found - try another focus or select by hand");
     }
     else if (tool == 2)
