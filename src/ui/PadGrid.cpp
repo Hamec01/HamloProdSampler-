@@ -411,12 +411,49 @@ void PadGrid::mouseDown(const juce::MouseEvent& e)
         juce::PopupMenu m;
         m.addItem(1, "Edit " + name + "  (" + juce::String(n) + " pads at once)...", n > 0, proc.ui.editBank == i);
         m.addItem(2, "Stop editing the bank (back to one pad)", proc.ui.editBank >= 0);
+        m.addSeparator();
+        m.addSectionHeader("All " + juce::String(n) + " pads of " + name);
+        m.addItem(10, "GATE  (plays while held)", n > 0);
+        m.addItem(11, "1-SHOT  (plays to the end)", n > 0);
+        m.addItem(12, "TOGGLE  (hit = start / stop)", n > 0);
+        m.addSeparator();
+        m.addItem(20, "RETRIG  (a new hit restarts the pad)", n > 0);
+        m.addItem(21, "LAYER  (hits stack up)", n > 0);
+        m.addSeparator();
+        m.addItem(30, "Clear all pads of " + name + "  (and their notes in MAIN)", n > 0);
         juce::Component::SafePointer<PadGrid> safe(this);
-        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&banks[i]), [safe, i](int r)
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&banks[i]), [safe, i, name](int r)
         {
             if (safe == nullptr) return;
+            auto& proc = safe->proc;
             if (r == 1 && safe->onEditBank) safe->onEditBank(i);
-            else if (r == 2) { safe->proc.ui.editBank = -1; safe->proc.listenersChanged(); }
+            else if (r == 2) { proc.ui.editBank = -1; proc.listenersChanged(); }
+            else if ((r >= 10 && r <= 12) || r == 20 || r == 21)
+            {
+                static const char* labels[] = { "GATE", "1-SHOT", "TOGGLE" };
+                const juce::String what = r >= 20 ? juce::String(r == 20 ? "RETRIG" : "LAYER") : juce::String(labels[r - 10]);
+                int count = 0;
+                proc.project.edit(name + ": " + what, [&](ProjectState& s)
+                {
+                    for (int p = i * kPadsPerBank; p < (i + 1) * kPadsPerBank; ++p)
+                    {
+                        auto& pad = s.pads[(size_t) p];
+                        if (!pad.assigned) continue;
+                        if (r >= 20) pad.s.repeat = r == 20 ? RepeatMode::Retrigger : RepeatMode::Layer;
+                        else pad.s.playMode = (int) (r == 10 ? PlayMode::Gate : r == 11 ? PlayMode::OneShot : PlayMode::Toggle);
+                        ++count;
+                    }
+                });
+                proc.setStatus(name + ": " + juce::String(count) + " pads -> " + what + ".  Ctrl+Z = undo");
+                safe->refresh();
+            }
+            else if (r == 30)
+            {
+                if (proc.ui.editBank == i) proc.ui.editBank = -1;
+                const int cleared = proc.clearBank(i);
+                proc.setStatus(name + ": " + juce::String(cleared) + " pads cleared.  Ctrl+Z = undo");
+                safe->refresh();
+            }
         });
     }
 }
