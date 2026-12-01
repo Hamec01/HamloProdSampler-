@@ -123,7 +123,33 @@ private:
     // header
     juce::TextButton loadBtn { "LOAD" }, clearBtn { "CLEAR" }, anchorBtn { "USE AS PROJECT ANCHOR" };
     juce::TextButton bpmBtn, keyBtn, halfBtn { "/2" }, doubleBtn { "x2" };
-    juce::TextButton waveBtn { "WAVE" }, specBtn { "SPEC" }, splitBtn { "SPLIT" };
+    juce::TextButton waveBtn { "WAVE" }, splitBtn { "SPLIT" }; // WAVE <-> SPEC: one button
+    int lastSingleDisplay = 0;  // what WAVE/SPEC returns to from SPLIT
+    // SRC MIDI: the notes of the audible stems at the project tempo. Drag = into the DAW (a click only says so),
+    // right-click = key + save to a folder.
+    struct MidiDragButton : juce::TextButton
+    {
+        using juce::TextButton::TextButton;
+        std::function<juce::File()> makeFile;
+        std::function<void()> onMenu;
+        bool dragged = false;
+        void mouseDown(const juce::MouseEvent& e) override
+        {
+            dragged = false;
+            if (e.mods.isPopupMenu()) { if (onMenu) onMenu(); dragged = true; return; }
+            juce::TextButton::mouseDown(e);
+        }
+        void mouseDrag(const juce::MouseEvent& e) override;
+        void mouseUp(const juce::MouseEvent& e) override
+        {
+            if (dragged) { setState(juce::Button::buttonNormal); return; } // a drag / menu is not a click
+            juce::TextButton::mouseUp(e);
+        }
+    };
+    MidiDragButton midiBtn { "MIDI" };
+    bool midiOriginalKey = false; // right-click: the source's own key instead of the project key
+    void showMidiMenu();
+    void saveStemMidi();
     juce::Label title, info;
     StemStrip stemStrip { proc };
 

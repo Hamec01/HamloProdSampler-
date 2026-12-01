@@ -49,14 +49,23 @@ private:
         {
             bool busy = false;
             for (int i = 0; i < args.size() - 1 && i < 4; ++i) busy = busy || proc->isSourceLoading(i);
-            if (busy && ticks < 200) return;
+            if (busy && ticks < 900) return;
             setup();
+            if (proc->stemsCached(0)) proc->loadCachedStems(0); // a source split before: its stems and MIDI
             stage = 1; ticks = 0;
             return;
         }
-        if (stage == 1 && ticks > 15)
+        if (stage == 1 && ticks > 15 && (!proc->stemsCached(0) || proc->stemMidiAvailable(0) || ticks > 300))
         {
             proc->ui.view = 0;
+            std::printf("stems cached %d, stem MIDI %d, analysis ready %d\n", (int) proc->stemsCached(0), (int) proc->stemMidiAvailable(0),
+                        proc->project.sourceDataForSlot(0) != nullptr && proc->project.sourceDataForSlot(0)->analysis.ready ? 1 : 0);
+            if (proc->stemMidiAvailable(0))
+            {
+                juce::String err;
+                const auto f = proc->writeStemMidiDragFile(0, false, err);
+                std::printf("stem MIDI file: %s %s\n", f.getFullPathName().toRawUTF8(), err.toRawUTF8());
+            }
             ed.reset(proc->createEditor()); ed->setSize(1440, 880);
             stage = 2; ticks = 0; return;
         }

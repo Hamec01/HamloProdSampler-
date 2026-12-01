@@ -1092,6 +1092,52 @@ juce::File HPSamplerProcessor::writeDragFile(bool midi, juce::String& error, int
     return ok ? f : juce::File();
 }
 
+bool HPSamplerProcessor::stemMidiAvailable(int slot) const
+{
+    if (slot < 0 || slot >= kNumSources) return false;
+    const auto d = originalData[(size_t) slot];
+    if (d == nullptr || d->notes == nullptr) return false;
+    const auto& s = project.state().sources[(size_t) slot];
+    return (stemAudible(s, kStemBass) && !d->notes->bassLine.empty()) || (stemAudible(s, kStemVox) && !d->notes->vox.empty())
+        || (stemAudible(s, kStemInst) && !d->notes->inst.empty());
+}
+
+juce::File HPSamplerProcessor::writeStemMidiDragFile(int slot, bool originalKey, juce::String& error)
+{
+    if (slot < 0 || slot >= kNumSources) { error = "No source"; return {}; }
+    const auto d = originalData[(size_t) slot];
+    if (d == nullptr || d->notes == nullptr) { error = "No stem notes yet: split the source into stems first"; return {}; }
+    const auto& st = project.state();
+    const auto& s = st.sources[(size_t) slot];
+    // an unsure tempo (the "?" suggestion) still beats none; no tempo at all: 120 BPM from the start, so every
+    // note keeps its time in seconds
+    double bpm = effectiveSourceBpm(s, d.get());
+    const bool sure = bpm > 20.0;
+    if (!sure) bpm = d->analysis.bpm > 20.0 ? d->analysis.bpm : 120.0;
+    const double origin = sure || d->analysis.bpm > 20.0 ? effectiveSourceOrigin(s, d.get()) : 0.0;
+    const auto srcKey = effectiveSourceKey(s, d.get());
+    const int shift = originalKey ? 0 : keyTransposeSemitones(srcKey, st.settings.key);
+    StemMidi midi;
+    if (!sure) error = "SRC BPM is not sure: check the MIDI's grid (fix the BPM for an exact one)"; // a warning, the file is written
+    const double fileBpm = st.settings.bpm > 20.0 ? st.settings.bpm : bpm; // the project tempo, like MAIN
+    if (!stemNotesToMidi(s, *d->notes, bpm, origin, shift, midi, fileBpm))
+    {
+        error = "No notes to drag: BASS, VOX and INST are off or have no notes (DRUMS has none)";
+        return {};
+    }
+    const auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("HamloProd/HPSAMPLER/Drag");
+    if (!dir.createDirectory()) { error = "Cannot create " + dir.getFullPathName(); return {}; }
+    const auto key = originalKey || !st.settings.key.known() ? srcKey : st.settings.key;
+    juce::String name = "HPSAMPLER SRC " + juce::String(slot + 1) + " " + midi.stems.joinIntoString(" ");
+    name << " " << juce::String(fileBpm, std::abs(fileBpm - std::round(fileBpm)) < 0.05 ? 0 : 1) << " BPM";
+    if (key.known()) name << " " << key.label();
+    name << " " << juce::Time::getCurrentTime().formatted("%y%m%d-%H%M%S");
+    const auto f = dir.getNonexistentChildFile(juce::File::createLegalFileName(name), ".mid", false);
+    juce::FileOutputStream os(f);
+    if (!os.openedOk() || !midi.file.writeTo(os)) { error = "Cannot write " + f.getFullPathName(); return {}; }
+    return f;
+}
+
 juce::File HPSamplerProcessor::writePadDragFile(int pad, juce::String& error)
 {
     if (pad < 0 || pad >= kNumPads || !project.state().pads[(size_t) pad].assigned) { error = "The pad is empty"; return {}; }

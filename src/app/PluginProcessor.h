@@ -155,6 +155,9 @@ public:
     juce::File writeDragFile(bool midi, juce::String& error, int onlySource = -1);
     // one pad as heard (project tempo / key, pad gain + pan, fades): the WAV a pad dragged into the DAW drops
     juce::File writePadDragFile(int pad, juce::String& error);
+    // SRC MIDI: the notes of the audible stems (stemNotesToMidi), in the project key unless originalKey.
+    bool stemMidiAvailable(int slot) const;
+    juce::File writeStemMidiDragFile(int slot, bool originalKey, juce::String& error);
     void renderResult(); // RESULT view (offline, message thread is fine for short loops)
     std::shared_ptr<juce::AudioBuffer<float>> resultAudio;
     uint64_t resultRevision = 0;

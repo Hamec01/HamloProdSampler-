@@ -34,7 +34,58 @@ std::shared_ptr<juce::AudioBuffer<float>> mixStems(const StemSet& set, const Sou
 
 bool bassStemAudible(const SourceSlot& slot)
 {
-    return !(slot.stemsOn && (slot.stemMute[kStemBass] || slot.stemDb[kStemBass] <= kStemMinDb));
+    return stemAudible(slot, kStemBass);
+}
+
+bool stemAudible(const SourceSlot& slot, int stem)
+{
+    return !(slot.stemsOn && (slot.stemMute[(size_t) stem] || slot.stemDb[(size_t) stem] <= kStemMinDb));
+}
+
+bool stemNotesToMidi(const SourceSlot& slot, const SourceNotes& notes, double bpm, double originSeconds, int transpose, StemMidi& out,
+                     double fileBpm)
+{
+    out = {};
+    if (bpm <= 20.0) return false;
+    struct Part { int stem; const std::vector<SourceNote>* list; int channel; };
+    std::vector<Part> parts;
+    for (const Part p : { Part { kStemBass, &notes.bassLine, 1 }, Part { kStemVox, &notes.vox, 2 }, Part { kStemInst, &notes.inst, 3 } })
+        if (stemAudible(slot, p.stem) && !p.list->empty()) parts.push_back(p);
+    if (parts.empty()) return false;
+
+    const double beatSec = 60.0 / bpm, barSec = 4.0 * beatSec;
+    double first = originSeconds;
+    for (const auto& p : parts) for (const auto& n : *p.list) first = std::min(first, n.start);
+    // notes before beat 1 (a pickup) start one or more whole bars earlier: the bar grid stays on beat 1
+    const double zero = originSeconds - std::ceil((originSeconds - first) / barSec - 1.0e-9) * barSec;
+    const auto ticks = [&](double sec) { return (sec - zero) / beatSec * kPPQ; };
+
+    juce::MidiMessageSequence tempo;
+    // positions are in beats of the source; the file plays them at the project tempo, as MAIN stretches the pads
+    tempo.addEvent(juce::MidiMessage::tempoMetaEvent((int) std::llround(60000000.0 / (fileBpm > 20.0 ? fileBpm : bpm))), 0);
+    tempo.addEvent(juce::MidiMessage::timeSignatureMetaEvent(4, 4), 0);
+    out.file.setTicksPerQuarterNote(kPPQ);
+    for (const auto& p : parts)
+    {
+        juce::MidiMessageSequence seq;
+        if (parts.size() == 1) seq.addSequence(tempo, 0);
+        seq.addEvent(juce::MidiMessage::textMetaEvent(3, stemLabel(p.stem)), 0); // track name
+        for (const auto& n : *p.list)
+        {
+            const int midi = n.midi + transpose;
+            if (midi < 0 || midi > 127 || n.end <= n.start) continue;
+            const double on = ticks(n.start), off = std::max(on + 1.0, ticks(n.end));
+            const auto vel = (juce::uint8) juce::jlimit(1, 127, juce::roundToInt(40.0f + 87.0f * juce::jlimit(0.0f, 1.0f, n.amp)));
+            seq.addEvent(juce::MidiMessage::noteOn(p.channel, midi, vel), std::round(on));
+            seq.addEvent(juce::MidiMessage::noteOff(p.channel, midi), std::round(off));
+            ++out.notes;
+        }
+        seq.updateMatchedPairs();
+        if (parts.size() > 1 && out.file.getNumTracks() == 0) out.file.addTrack(tempo); // type 1: tempo track first
+        out.file.addTrack(seq);
+        out.stems.add(stemLabel(p.stem));
+    }
+    return out.notes > 0;
 }
 
 std::vector<SourceNote> bassLineOf(std::vector<SourceNote> notes)

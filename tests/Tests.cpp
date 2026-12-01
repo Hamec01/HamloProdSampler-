@@ -13,6 +13,7 @@
 #include "hpbridge/BridgeSession.h"
 #include "hpbridge/BridgeValidator.h"
 #include "render/PadRenderer.h"
+#include "stems/Stems.h"
 
 using namespace hps;
 
@@ -895,6 +896,57 @@ void testPersistenceAndBridge()
 }
 } // namespace
 
+// SRC MIDI: only the stems you hear, bar grid on the source's beat 1, project-key transpose.
+void testStemMidi()
+{
+    SourceNotes n;
+    n.bassLine = { { 0.5, 0.9, 40, 1.0f }, { 1.0, 1.4, 43, 0.5f } }; // 120 BPM: beat 1 and beat 2
+    n.vox = { { 0.75, 1.25, 64, 0.8f } };
+    SourceSlot s;
+    auto notesOf = [](const juce::MidiFile& f, int track)
+    {
+        std::vector<std::pair<int, int>> out; // tick, note
+        const auto* t = f.getTrack(track);
+        for (int i = 0; t != nullptr && i < t->getNumEvents(); ++i)
+            if (t->getEventPointer(i)->message.isNoteOn()) out.push_back({ (int) t->getEventPointer(i)->message.getTimeStamp(), t->getEventPointer(i)->message.getNoteNumber() });
+        return out;
+    };
+    StemMidi m;
+    CHECK(stemNotesToMidi(s, n, 120.0, 0.5, 0, m) && m.file.getNumTracks() == 3 && m.stems.joinIntoString(" ") == "BASS VOX",
+          "stem MIDI: all heard -> tempo track + BASS + VOX (INST has no notes)");
+    const auto bass = notesOf(m.file, 1);
+    CHECK(bass.size() == 2 && bass[0] == std::make_pair(0, 40) && bass[1] == std::make_pair(kPPQ, 43), "stem MIDI: beat 1 = tick 0, in beats of the source");
+    CHECK(notesOf(m.file, 2).size() == 1 && notesOf(m.file, 2)[0].first == kPPQ / 2, "stem MIDI: VOX on its own track");
+
+    s.stemMute[kStemVox] = true;
+    s.stemDb[kStemInst] = kStemMinDb;
+    CHECK(stemNotesToMidi(s, n, 120.0, 0.5, 2, m) && m.file.getNumTracks() == 1 && m.stems.joinIntoString(" ") == "BASS",
+          "stem MIDI: VOX muted -> only BASS, one track");
+    CHECK(notesOf(m.file, 0).size() == 2 && notesOf(m.file, 0)[0].second == 42, "stem MIDI: project key transpose (+2)");
+    double tempo = 0;
+    for (int i = 0; i < m.file.getTrack(0)->getNumEvents(); ++i)
+        if (m.file.getTrack(0)->getEventPointer(i)->message.isTempoMetaEvent()) tempo = 60.0 / m.file.getTrack(0)->getEventPointer(i)->message.getTempoSecondsPerQuarterNote();
+    CHECK(std::abs(tempo - 120.0) < 0.01, "stem MIDI: one track carries the tempo");
+    CHECK(stemNotesToMidi(s, n, 120.0, 0.5, 0, m, 90.0) && notesOf(m.file, 0)[1].first == kPPQ, "stem MIDI: project tempo keeps the beats");
+    for (int i = 0; i < m.file.getTrack(0)->getNumEvents(); ++i)
+        if (m.file.getTrack(0)->getEventPointer(i)->message.isTempoMetaEvent()) tempo = 60.0 / m.file.getTrack(0)->getEventPointer(i)->message.getTempoSecondsPerQuarterNote();
+    CHECK(std::abs(tempo - 90.0) < 0.01, "stem MIDI: the file plays at the project tempo");
+
+    s.stemDb[kStemBass] = -12.0f; // quieter but heard
+    CHECK(stemNotesToMidi(s, n, 120.0, 0.5, 0, m) && m.stems.joinIntoString(" ") == "BASS", "stem MIDI: a quieter stem still counts");
+    s.stemMute[kStemBass] = true;
+    CHECK(!stemNotesToMidi(s, n, 120.0, 0.5, 0, m), "stem MIDI: only DRUMS heard -> nothing");
+    s.stemsOn = false; // A/B: the original plays
+    CHECK(stemNotesToMidi(s, n, 120.0, 0.5, 0, m) && m.stems.size() == 2, "stem MIDI: A/B off = every stem is heard");
+    CHECK(!stemNotesToMidi(s, n, 0.0, 0.5, 0, m), "stem MIDI: no tempo -> nothing");
+
+    SourceNotes pickup; // a note before beat 1 moves the start one bar earlier
+    pickup.bassLine = { { 0.25, 0.4, 40, 1.0f }, { 0.5, 0.9, 41, 1.0f } };
+    SourceSlot all;
+    CHECK(stemNotesToMidi(all, pickup, 120.0, 0.5, 0, m) && notesOf(m.file, 0).size() == 2 && notesOf(m.file, 0)[1].first == 4 * kPPQ
+          && notesOf(m.file, 0)[0].first == 4 * kPPQ - kPPQ / 2, "stem MIDI: pickup -> one bar earlier, beat 1 stays on a bar");
+}
+
 int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -1030,6 +1082,7 @@ int main(int argc, char** argv)
     testContextFeatures();
     testLiveBridge();
     testSharedBridgeFilesInSync();
+    testStemMidi();
     std::cout << (checks - failures) << "/" << checks << " checks passed\n";
     return failures == 0 ? 0 : 1;
 }

@@ -58,6 +58,25 @@ they live in a disk cache and come back on their own when a project with a stem 
   transcription) and `HPSAMPLER_BassCheck <dir>` (end to end: 10/10 notes at +2 st key follow and +7 st with pad pitch,
   per-step bassMidi right, muted BASS = no bass, protocol round trip).
 
+## SRC MIDI: the stems' notes into the DAW
+
+The SRC header has **MIDI** before **WAVE** (WAVE / SPEC is one button: click to switch, SPLIT stays apart).
+MIDI is active once the source has stem notes.
+
+* **Drag** = a `.mid` straight into the DAW (a plain click only says so). **Right-click** = key: project key
+  (default, the same transpose as MAIN's key follow, e.g. A min source in a B min project = +2 st) or the source's
+  original key, and "Save MIDI to a folder...".
+* Only the stems you **hear** go in: a muted stem or one at -60 dB is left out; a quieter one stays. A/B off (the
+  original plays) = all of them. BASS gives the clean bass line (`bassLineOf`), VOX and INST their Basic Pitch notes.
+  DRUMS has no notes, so DRUMS alone leaves the button inactive.
+* One stem = one track (the DAW drops it as one pattern). Several = a type 1 file with a tempo track and one named
+  track per stem (FL asks how to import them).
+* Positions are in **beats of the source** (tick 0 = a bar start on the source's beat 1; notes before it move the
+  start one whole bar earlier) and the file's tempo is the **project BPM**, so the notes sit where MAIN stretches
+  the pads. Unsure SRC BPM:
+  the detected "?" tempo is used and the status line says so; no tempo at all: 120 BPM from the file start.
+* Code: `stemNotesToMidi` (`src/stems/Stems.cpp`), `HPSamplerProcessor::writeStemMidiDragFile`, tests `testStemMidi`.
+
 ## Installing the engine
 
 The engine ships **inside the plug-in**. The build copies `HPStems.exe`, `onnxruntime.dll`,

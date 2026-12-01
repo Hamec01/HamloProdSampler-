@@ -809,7 +809,7 @@ SourceView::SourceView(HPSamplerProcessor& p) : proc(p)
     setWantsKeyboardFocus(true);
     addAndMakeVisible(canvas);
     addAndMakeVisible(stemStrip);
-    for (auto* b : { &loadBtn, &clearBtn, &anchorBtn, &bpmBtn, &keyBtn, &halfBtn, &doubleBtn, &waveBtn, &specBtn, &splitBtn,
+    for (auto* b : std::initializer_list<juce::TextButton*> { &loadBtn, &clearBtn, &anchorBtn, &bpmBtn, &keyBtn, &halfBtn, &doubleBtn, &waveBtn, &splitBtn, &midiBtn,
                      &runBtn, &mapBtn, &acceptBtn, &clearCandBtn, &sMinus, &sPlus, &eMinus, &ePlus, &zoomSelBtn, &zoomAllBtn,
                      &loopBtn, &autoBtn, &assignBtn, &assignModeBtn, &tapBtn, &gridBtn, &hearBtn, &cutBtn, &mapMenuBtn })
     {
@@ -855,9 +855,24 @@ SourceView::SourceView(HPSamplerProcessor& p) : proc(p)
         if (b > 20.0) proc.project.edit("Source BPM x2", [&](ProjectState& s) { s.sources[(size_t) slot].bpmOverride = b * 2.0; });
     };
     auto setDisplay = [this](int d) { view().display = d; updateHeader(); canvas.repaint(); };
-    waveBtn.onClick = [setDisplay] { setDisplay(0); };
-    specBtn.onClick = [setDisplay] { setDisplay(1); };
+    waveBtn.setTooltip("Waveform / spectrum: click to switch");
+    waveBtn.onClick = [this, setDisplay]
+    {
+        const int d = view().display == 2 ? lastSingleDisplay : 1 - view().display;
+        lastSingleDisplay = d;
+        setDisplay(d);
+    };
     splitBtn.onClick = [setDisplay] { setDisplay(2); };
+    midiBtn.makeFile = [this]
+    {
+        juce::String err;
+        const auto f = proc.writeStemMidiDragFile(slot, midiOriginalKey, err);
+        proc.setStatus(f == juce::File() ? err : "Drop it into the DAW: " + f.getFileName() + (err.isEmpty() ? juce::String() : "  |  " + err));
+        return f;
+    };
+    midiBtn.onClick = [this] { proc.setStatus("MIDI: drag it into the DAW. Right-click = key / save to a folder"); };
+    midiBtn.onMenu = [this] { showMidiMenu(); };
+    midiBtn.setEnabled(false); // until the source has stem notes (updateHeader / timer)
 
     toolBox.addItem("FIND SPOTS", 1);
     toolBox.addItem("BEAT SLICER", 2);
@@ -1127,8 +1142,21 @@ void SourceView::updateHeader()
     }
     info.setText(inf, juce::dontSendNotification);
     anchorBtn.setToggleState(st.settings.anchorSrc == slot, juce::dontSendNotification);
-    for (auto* b : { &waveBtn, &specBtn, &splitBtn }) b->setToggleState(false, juce::dontSendNotification);
-    (view().display == 0 ? waveBtn : view().display == 1 ? specBtn : splitBtn).setToggleState(true, juce::dontSendNotification);
+    if (view().display != 2) lastSingleDisplay = view().display;
+    waveBtn.setButtonText(lastSingleDisplay == 1 ? "SPEC" : "WAVE");
+    waveBtn.setToggleState(view().display != 2, juce::dontSendNotification);
+    splitBtn.setToggleState(view().display == 2, juce::dontSendNotification);
+    {
+        const bool midiOk = proc.stemMidiAvailable(slot);
+        midiBtn.setEnabled(midiOk);
+        const auto& src = st.sources[(size_t) slot];
+        const int k = keyTransposeSemitones(effectiveSourceKey(src, d.get()), st.settings.key);
+        juce::String tip = midiOk ? "Drag into the DAW: the notes of the stems you hear (BASS line, VOX, INST; DRUMS has no notes). "
+                                    "At the project tempo. Right-click = key / save to a folder.\n"
+                                  : "MIDI of the stems: split this source into stems first (BASS / VOX / INST notes).\n";
+        tip << (midiOriginalKey || k == 0 ? juce::String("Key: the source's own") : "Key: the project's (" + juce::String(k > 0 ? "+" : "") + juce::String(k) + " st, like MAIN)");
+        midiBtn.setTooltip(tip);
+    }
     const bool have = d != nullptr;
     for (auto* b : { &clearBtn, &anchorBtn, &bpmBtn, &keyBtn, &halfBtn, &doubleBtn, &runBtn, &mapBtn, &acceptBtn, &clearCandBtn,
                      &sMinus, &sPlus, &eMinus, &ePlus, &zoomSelBtn, &zoomAllBtn, &assignBtn, &assignModeBtn,
@@ -1215,6 +1243,53 @@ void SourceView::selectionChanged()
     selInfo.setText(t, juce::dontSendNotification);
 }
 
+void SourceView::MidiDragButton::mouseDrag(const juce::MouseEvent& e)
+{
+    if (dragged || !isEnabled()) return;
+    if (e.getDistanceFromDragStart() < 6) { juce::TextButton::mouseDrag(e); return; }
+    dragged = true;
+    setState(juce::Button::buttonNormal);
+    const auto f = makeFile ? makeFile() : juce::File();
+    if (f.existsAsFile())
+        juce::DragAndDropContainer::performExternalDragDropOfFiles({ f.getFullPathName() }, false, this);
+}
+
+void SourceView::showMidiMenu()
+{
+    const auto& st = proc.project.state();
+    const auto d = data();
+    const auto srcKey = effectiveSourceKey(st.sources[(size_t) slot], d.get());
+    const int k = keyTransposeSemitones(srcKey, st.settings.key);
+    juce::PopupMenu m;
+    m.addSectionHeader("MIDI of the stems you hear");
+    m.addItem(1, "Project key" + (st.settings.key.known() ? "  " + st.settings.key.label() + "  (" + (k > 0 ? "+" : "") + juce::String(k) + " st, like MAIN)" : juce::String()),
+              true, !midiOriginalKey);
+    m.addItem(2, "Original key" + (srcKey.known() ? "  " + srcKey.label() : juce::String()), true, midiOriginalKey);
+    m.addSeparator();
+    m.addItem(3, "Save MIDI to a folder...", proc.stemMidiAvailable(slot));
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&midiBtn), [this](int r)
+    {
+        if (r == 1 || r == 2) { midiOriginalKey = r == 2; updateHeader(); }
+        else if (r == 3) saveStemMidi();
+    });
+}
+
+void SourceView::saveStemMidi()
+{
+    juce::String err;
+    const auto tmp = proc.writeStemMidiDragFile(slot, midiOriginalKey, err);
+    if (tmp == juce::File()) { proc.setStatus(err); return; }
+    chooser = std::make_unique<juce::FileChooser>("Save the stems' MIDI",
+                                                  juce::File::getSpecialLocation(juce::File::userMusicDirectory).getChildFile(tmp.getFileName()), "*.mid");
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting, [this, tmp](const juce::FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == juce::File()) return;
+        if (!f.hasFileExtension("mid")) f = f.withFileExtension("mid");
+        proc.setStatus(tmp.copyFileTo(f) ? "Saved " + f.getFullPathName() : "Cannot write " + f.getFullPathName());
+    });
+}
+
 void SourceView::paint(juce::Graphics& g)
 {
     g.fillAll(theme::body);
@@ -1238,8 +1313,8 @@ void SourceView::resized()
     loadBtn.setBounds(top.removeFromRight(62).reduced(2));
     top.removeFromRight(8);
     splitBtn.setBounds(top.removeFromRight(54).reduced(2));
-    specBtn.setBounds(top.removeFromRight(50).reduced(2));
     waveBtn.setBounds(top.removeFromRight(54).reduced(2));
+    midiBtn.setBounds(top.removeFromRight(50).reduced(2));
     // stems: the free space between ANCHOR and WAVE (power + 4 cells), centred
     top.reduce(6, 0);
     stemStrip.setBounds(top.withSizeKeepingCentre(juce::jmin(top.getWidth(), 22 + 3 + 4 * 46 + 3 * 4), top.getHeight()));
@@ -1301,6 +1376,7 @@ void SourceView::timerCallback()
         if (tapTimes.size() >= 4 ? idle > 2000 : idle > 6000) finishTap(tapTimes.size() >= 4);
     }
     if (wasLoading[(size_t) slot] != proc.isSourceLoading(slot)) { wasLoading[(size_t) slot] = proc.isSourceLoading(slot); refresh(); }
+    if (midiBtn.isEnabled() != proc.stemMidiAvailable(slot)) updateHeader(); // stem notes arrive / leave
 }
 
 bool SourceView::auditioningHere() const

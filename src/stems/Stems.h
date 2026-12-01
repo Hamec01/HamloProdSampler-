@@ -36,6 +36,17 @@ std::shared_ptr<SourceNotes> readStemNotes(const juce::File& notesJson);
 std::vector<SourceNote> bassLineOf(std::vector<SourceNote> notes);
 // The BASS stem can be heard in this slot's mix (its notes count for HPDG).
 bool bassStemAudible(const SourceSlot& slot);
+// Any stem: not muted and above kStemMinDb (A/B off = the original plays: every stem is heard).
+bool stemAudible(const SourceSlot& slot, int stem);
+
+// The notes of the stems that can be heard (BASS = the clean bass line, VOX, INST; DRUMS has no notes) as a
+// MIDI file in beats of the source: tick 0 = a bar start at the source's beat 1 (notes before it start a bar
+// earlier), the file plays at fileBpm (the project BPM), so the notes sit where MAIN stretches the pads. One audible stem =
+// one track; several = one named track each. `transpose` in semitones (project key: keyTransposeSemitones).
+// Returns false (and an empty file) when nothing audible has notes or the tempo is unknown.
+struct StemMidi { juce::MidiFile file; juce::StringArray stems; int notes = 0; };
+bool stemNotesToMidi(const SourceSlot& slot, const SourceNotes& notes, double bpm, double originSeconds, int transpose, StemMidi& out,
+                     double fileBpm = 0.0); // tempo written into the file (the project BPM); 0 = bpm
 
 // Mixed audio of a source: sum of the stems at the slot's levels (message thread or worker).
 std::shared_ptr<juce::AudioBuffer<float>> mixStems(const StemSet& set, const SourceSlot& slot, int64_t frames);
