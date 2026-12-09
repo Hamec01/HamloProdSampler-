@@ -1139,7 +1139,7 @@ juce::File HPSamplerProcessor::writeDragFile(bool midi, juce::String& error, int
     const auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("HamloProd/HPSAMPLER/Drag");
     if (!dir.createDirectory()) { error = "Cannot create " + dir.getFullPathName(); return {}; }
     juce::String name = (onlySource >= 0 ? "HPSAMPLER SRC " + juce::String(onlySource + 1) + " " : juce::String("HPSAMPLER ")) + juce::String(st.settings.bpm, std::abs(st.settings.bpm - std::round(st.settings.bpm)) < 0.05 ? 0 : 1) + " BPM";
-    if (st.settings.key.known()) name << " " << st.settings.key.label();
+    if (st.settings.key.known()) name << " " << st.settings.key.shifted(st.settings.pitch).label(); // the key heard (with PITCH)
     name << " " << juce::Time::getCurrentTime().formatted("%y%m%d-%H%M%S");
     const auto f = dir.getNonexistentChildFile(juce::File::createLegalFileName(name), midi ? ".mid" : ".wav", false);
     const bool ok = midi ? exportMidi(f, error) : exportWav(f, error, 0.0, onlySource); // exactly the loop: it repeats cleanly in the playlist
@@ -1181,11 +1181,10 @@ juce::File HPSamplerProcessor::writeStemMidiDragFile(int slot, bool originalKey,
     }
     const auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("HamloProd/HPSAMPLER/Drag");
     if (!dir.createDirectory()) { error = "Cannot create " + dir.getFullPathName(); return {}; }
-    const auto key = originalKey || !st.settings.key.known() ? srcKey : st.settings.key;
+    const auto key = originalKey ? srcKey : !st.settings.key.known() ? srcKey.shifted(st.settings.pitch) : st.settings.key.shifted(st.settings.pitch);
     juce::String name = "HPSAMPLER SRC " + juce::String(slot + 1) + " " + midi.stems.joinIntoString(" ");
     name << " " << juce::String(fileBpm, std::abs(fileBpm - std::round(fileBpm)) < 0.05 ? 0 : 1) << " BPM";
     if (key.known()) name << " " << key.label();
-    if (!originalKey && st.settings.pitch != 0) name << " " << (st.settings.pitch > 0 ? "+" : "") << st.settings.pitch << "st";
     name << " " << juce::Time::getCurrentTime().formatted("%y%m%d-%H%M%S");
     const auto f = dir.getNonexistentChildFile(juce::File::createLegalFileName(name), ".mid", false);
     juce::FileOutputStream os(f);
@@ -1225,7 +1224,7 @@ juce::File HPSamplerProcessor::writePadDragFile(int pad, juce::String& error)
     juce::String name = padLabel(pad);
     if (p.name.isNotEmpty()) name << " " << p.name;
     name << " " << juce::String(st.settings.bpm, std::abs(st.settings.bpm - std::round(st.settings.bpm)) < 0.05 ? 0 : 1) << " BPM";
-    if (st.settings.key.known()) name << " " << st.settings.key.label();
+    if (st.settings.key.known()) name << " " << st.settings.key.shifted(st.settings.pitch).label(); // the key heard (with PITCH)
     const auto f = dir.getNonexistentChildFile(juce::File::createLegalFileName(name), ".wav", false);
     std::unique_ptr<juce::FileOutputStream> stream(f.createOutputStream());
     if (stream == nullptr) { error = "Cannot write " + f.getFullPathName(); return {}; }

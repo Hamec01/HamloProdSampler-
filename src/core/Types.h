@@ -85,6 +85,11 @@ struct MusicalKey
     int mode = 0;  // 0 = minor, 1 = major
 
     bool known() const noexcept { return root >= 0 && root < 12; }
+    MusicalKey shifted(int semitones) const noexcept // the same mode, the root moved (unknown stays unknown)
+    {
+        if (!known()) return *this;
+        return { ((root + semitones) % 12 + 12) % 12, mode };
+    }
     bool operator==(const MusicalKey& o) const noexcept { return root == o.root && (root < 0 || mode == o.mode); }
 
     juce::String label() const

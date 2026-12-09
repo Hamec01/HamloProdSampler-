@@ -6,7 +6,7 @@
 namespace hps
 {
 // One of the four parameter "displays" above the pads.
-class DisplayChip : public juce::Component, public juce::SettableTooltipClient
+class DisplayChip : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
     juce::String caption, value, sub;
@@ -19,11 +19,18 @@ public:
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
+    void mouseMove(const juce::MouseEvent&) override { if (onWheel) repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { repaint(); }
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
+    void timerCallback() override; // a held arrow repeats
+    int arrowAt(juce::Point<int>) const; // +1 up arrow, -1 down arrow, 0 elsewhere (only with onWheel)
+    juce::Rectangle<int> arrowColumn() const;
     int lastY = 0;
     bool dragged = false;
+    int heldArrow = 0, repeats = 0;
+    bool shiftHeld = false;
 };
 
 class ControlStrip : public juce::Component, private juce::Timer

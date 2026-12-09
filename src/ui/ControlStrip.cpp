@@ -2,10 +2,40 @@
 
 namespace hps
 {
+juce::Rectangle<int> DisplayChip::arrowColumn() const
+{
+    return getLocalBounds().reduced(3).withTrimmedTop(14).withTrimmedBottom(4).removeFromRight(15);
+}
+
+int DisplayChip::arrowAt(juce::Point<int> p) const
+{
+    if (!onWheel || !arrowColumn().contains(p)) return 0;
+    return p.y < arrowColumn().getCentreY() ? 1 : -1;
+}
+
 void DisplayChip::paint(juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat().reduced(3.0f);
     theme::drawChip(g, r, theme::accent, isMouseOverOrDragging());
+    if (onWheel) // small up / down arrows: one step per click, held = repeat
+    {
+        const auto col = arrowColumn().toFloat();
+        const auto up = col.withHeight(col.getHeight() / 2), down = up.translated(0.0f, up.getHeight());
+        const auto mouse = getMouseXYRelative();
+        const int over = isMouseOver() ? arrowAt(mouse) : 0;
+        auto tri = [&](juce::Rectangle<float> a, bool isUp, int dir)
+        {
+            const auto c = a.getCentre();
+            juce::Path t;
+            if (isUp) t.addTriangle(c.x - 4.0f, c.y + 2.5f, c.x + 4.0f, c.y + 2.5f, c.x, c.y - 2.5f);
+            else t.addTriangle(c.x - 4.0f, c.y - 2.5f, c.x + 4.0f, c.y - 2.5f, c.x, c.y + 2.5f);
+            g.setColour(heldArrow == dir ? theme::accent : over == dir ? theme::text : theme::textDim.withAlpha(0.6f));
+            g.fillPath(t);
+        };
+        tri(up, true, 1);
+        tri(down, false, -1);
+        r.removeFromRight(14.0f);
+    }
     auto in = r.reduced(8.0f, 4.0f).toNearestInt();
     g.setColour(theme::textDim);
     g.setFont(theme::ui(10.0f, true));
@@ -18,11 +48,31 @@ void DisplayChip::paint(juce::Graphics& g)
     g.drawFittedText(sub, in, juce::Justification::centredLeft, 1, 0.7f);
 }
 
-void DisplayChip::mouseDown(const juce::MouseEvent& e) { lastY = e.y; dragged = false; }
+void DisplayChip::mouseDown(const juce::MouseEvent& e)
+{
+    lastY = e.y;
+    dragged = false;
+    if (const int a = e.mods.isPopupMenu() ? 0 : arrowAt(e.getPosition()))
+    {
+        heldArrow = a;
+        shiftHeld = e.mods.isShiftDown();
+        repeats = 0;
+        onWheel((float) a, shiftHeld);
+        startTimer(400); // first repeat after a pause, then faster
+        repaint();
+    }
+}
+
+void DisplayChip::timerCallback()
+{
+    if (heldArrow == 0 || !onWheel) { stopTimer(); return; }
+    onWheel((float) heldArrow, shiftHeld);
+    if (++repeats == 1) startTimer(90);
+}
 
 void DisplayChip::mouseDrag(const juce::MouseEvent& e)
 {
-    if (!onWheel) return;
+    if (!onWheel || heldArrow != 0) return;
     const int dy = lastY - e.y;
     if (std::abs(dy) >= 3)
     {
@@ -32,10 +82,11 @@ void DisplayChip::mouseDrag(const juce::MouseEvent& e)
     }
 }
 
-void DisplayChip::mouseDoubleClick(const juce::MouseEvent&) { if (onDoubleClick) onDoubleClick(); }
+void DisplayChip::mouseDoubleClick(const juce::MouseEvent& e) { if (onDoubleClick && arrowAt(e.getPosition()) == 0) onDoubleClick(); }
 
 void DisplayChip::mouseUp(const juce::MouseEvent& e)
 {
+    if (heldArrow != 0) { heldArrow = 0; stopTimer(); repaint(); return; } // an arrow is not a click on the value
     if (!dragged && !e.mouseWasDraggedSinceMouseDown() && onClick) onClick();
 }
 
@@ -58,17 +109,27 @@ ControlStrip::ControlStrip(HPSamplerProcessor& p) : proc(p)
     now.setTooltip("Who plays right now: the DAW, MAIN, a source audition or a pad. Click: what sounds while the DAW plays, and when DAW notes are written into MAIN.");
     now.onClick = [this] { nowMenu(); };
     bpm.setTooltip("Project tempo. Drag up/down or wheel (Shift = 0.1). Click for options.");
-    key.setTooltip("Target key: tonal pads are transposed to it (SYNC STRETCH). Click to choose.");
-    grid.setTooltip("Musical grid for SRC snapping and MAIN editing. Click to choose.");
-    sync.setTooltip("How pads follow the project: STRETCH = tempo and key independent, REPITCH = vintage speed+pitch, OFF = as recorded.");
+    key.setTooltip("The key the pads sound in (project key + PITCH): tonal pads are transposed to it (SYNC STRETCH). Click to choose, wheel or arrows = one semitone.");
+    grid.setTooltip("Musical grid for SRC snapping and MAIN editing. Click to choose, wheel or arrows = next / previous.");
+    sync.setTooltip("How pads follow the project: STRETCH = tempo and key independent, REPITCH = vintage speed+pitch, OFF = as recorded. Wheel or arrows switch it.");
     bpm.onClick = [this] { bpmMenu(); };
     key.onClick = [this] { keyMenu(); };
-    pitch.setTooltip("Master pitch of every pad, -24..+24 semitones (0 = as set). Drag up/down or wheel, click for the list, double-click = 0.");
+    pitch.setTooltip("Master pitch of every pad, -24..+24 semitones (0 = as set). Wheel, arrows or drag up/down; click for the list, double-click = 0.");
     pitch.onClick = [this] { pitchMenu(); };
     pitch.onWheel = [this](float d, bool) { setPitch(proc.project.state().settings.pitch + (d > 0 ? 1 : -1)); };
     pitch.onDoubleClick = [this] { setPitch(0); };
     grid.onClick = [this] { gridMenu(); };
     sync.onClick = [this] { syncMenu(); };
+    grid.onWheel = [this](float d, bool)
+    {
+        const int g = juce::jlimit(0, (int) GridDiv::Off, (int) proc.project.state().settings.grid + (d > 0 ? 1 : -1));
+        if (g != (int) proc.project.state().settings.grid) proc.project.edit("Grid", [g](ProjectState& s) { s.settings.grid = (GridDiv) g; });
+    };
+    sync.onWheel = [this](float d, bool)
+    {
+        const int m = juce::jlimit(0, 2, (int) proc.project.state().settings.sync + (d > 0 ? 1 : -1));
+        if (m != (int) proc.project.state().settings.sync) proc.project.edit("Sync mode", [m](ProjectState& s) { s.settings.sync = (SyncMode) m; });
+    };
     bpm.onWheel = [this](float d, bool fine)
     {
         const double b = juce::jlimit(40.0, 300.0, proc.project.state().settings.bpm + d * (fine ? 0.1 : 1.0));
@@ -184,8 +245,12 @@ void ControlStrip::refresh()
     else if (hb > 20.0 && std::abs(hb - st.bpm) > 0.05) { bpm.sub = "DAW is " + juce::String(hb, 1) + "!"; bpm.subColour = theme::warn; }
     else if (st.anchorSrc >= 0) { bpm.sub = "anchor SRC " + juce::String(st.anchorSrc + 1); bpm.subColour = theme::textDim; }
     else { bpm.sub = "manual"; bpm.subColour = theme::textDim; }
-    key.value = st.key.known() ? st.key.label() : "OFF";
-    key.sub = st.key.known() ? (st.sync == SyncMode::Stretch ? "tonal pads follow" : "no auto (SYNC)") : "no transposition";
+    // what is heard: the project key moved by PITCH (B min with -6 sounds as F min)
+    const auto heard = st.key.shifted(st.pitch);
+    key.value = st.key.known() ? heard.label() : "OFF";
+    key.sub = !st.key.known() ? (st.pitch != 0 ? "pads moved by PITCH" : "no transposition")
+            : st.pitch != 0 ? st.key.label() + (st.pitch > 0 ? " +" : " ") + juce::String(st.pitch)
+            : st.sync == SyncMode::Stretch ? "tonal pads follow" : "no auto (SYNC)";
     grid.value = gridName(st.grid);
     grid.sub = st.snap ? "snap on" : "snap off";
     sync.value = st.sync == SyncMode::Stretch ? "STRETCH" : st.sync == SyncMode::Repitch ? "REPITCH" : "OFF";
@@ -351,7 +416,8 @@ void ControlStrip::keyMenu()
             const auto d = proc.project.sourceDataForSlot(r - 10);
             k = d ? effectiveSourceKey(proc.project.state().sources[(size_t) (r - 10)], d.get()) : MusicalKey {};
         }
-        proc.project.edit("Project key", [k](ProjectState& s) { s.settings.key = k; });
+        // the menu picks the key that is heard: with PITCH the project key is set that much lower / higher
+        proc.project.edit("Project key", [k](ProjectState& s) { s.settings.key = k.shifted(-s.settings.pitch); });
     });
 }
 
