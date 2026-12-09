@@ -66,6 +66,30 @@ juce::Rectangle<int> PadButton::lockArea() const
     return { inner.getX() + 30, inner.getY() - 2, 18, 18 };
 }
 
+juce::Rectangle<int> PadButton::dragChipArea(bool midi) const
+{
+    const auto& p = grid.proc.project.state().pads[(size_t) flatIndex()];
+    const auto mode = grid.proc.ui.padMode;
+    if (!p.assigned || (mode != UiState::PadMode::Perform && mode != UiState::PadMode::Edit)) return {};
+    // the row just above the badges, left-aligned like them (the knobs keep the right side)
+    const auto inner = getLocalBounds().reduced(3).reduced(7, 10);
+    auto row = juce::Rectangle<int>(inner.getX(), inner.getBottom() - 14 - 4 - 15, inner.getWidth(), 15);
+    if (knobsShown()) row.setWidth(row.getWidth() - 98);
+    const bool full = row.getWidth() >= 30 + 4 + 36;      // "WAV" "MIDI", or "W" "M" on narrow pads
+    const int wavW = full ? 30 : 20, midiW = full ? 36 : 20, gap = 4;
+    if (row.getWidth() < wavW + gap + midiW || inner.getHeight() < 70) return {};
+    const auto wav = row.removeFromLeft(wavW);
+    row.removeFromLeft(gap);
+    return midi ? row.removeFromLeft(midiW) : wav;
+}
+
+int PadButton::chipAt(juce::Point<int> pos) const
+{
+    if (dragChipArea(false).contains(pos)) return 1;
+    if (dragChipArea(true).contains(pos)) return 2;
+    return 0;
+}
+
 static void drawLock(juce::Graphics& g, juce::Rectangle<float> r, bool locked)
 {
     r = r.withSizeKeepingCentre(10.0f, 12.0f);
@@ -155,6 +179,22 @@ void PadButton::paint(juce::Graphics& g)
             g.drawText(b, cell, juce::Justification::centred);
             br.removeFromLeft(3);
         }
+
+        // drag handles: grab one and pull it into the DAW
+        const bool midiOk = grid.proc.padMidiAvailable(pad);
+        for (const bool midi : { false, true })
+        {
+            const auto cell = dragChipArea(midi).toFloat();
+            if (cell.isEmpty()) break;
+            const bool on = !midi || midiOk;
+            g.setColour(juce::Colours::black.withAlpha(on ? 0.55f : 0.3f));
+            g.fillRoundedRectangle(cell, 3.0f);
+            g.setColour(on ? col.brighter(0.3f).withAlpha(0.9f) : theme::textDim.withAlpha(0.35f));
+            g.drawRoundedRectangle(cell.reduced(0.5f), 3.0f, 1.0f);
+            g.setColour(on ? theme::text : theme::textDim.withAlpha(0.45f));
+            g.setFont(theme::mono(9.5f, true));
+            g.drawText(cell.getWidth() >= 30.0f ? (midi ? "MIDI" : "WAV") : (midi ? "M" : "W"), cell, juce::Justification::centred);
+        }
     }
     else
     {
@@ -200,6 +240,8 @@ void PadButton::mouseDown(const juce::MouseEvent& e)
         const auto& p = grid.proc.project.state().pads[(size_t) pad];
         if ((p.assigned || p.locked) && lockArea().contains(e.getPosition())) { grid.proc.toggleLock(pad); dragStarted = true; return; } // no sound
     }
+    dragChip = chipAt(e.getPosition());
+    if (dragChip != 0) return; // a drag handle: no sound, no selection change
     auto& ui = grid.proc.ui;
     switch (ui.padMode)
     {
@@ -233,6 +275,15 @@ void PadButton::mouseDown(const juce::MouseEvent& e)
 void PadButton::mouseUp(const juce::MouseEvent& e)
 {
     grid.endCutSweep();
+    if (dragChip != 0 && !dragStarted)
+    {
+        const bool midi = dragChip == 2;
+        grid.proc.setStatus(midi ? (grid.proc.padMidiAvailable(flatIndex())
+                                        ? "Drag MIDI into the DAW: the stem notes inside this pad"
+                                        : "MIDI needs STEMS on this pad's source (BASS / VOX / INST notes)")
+                                 : "Drag WAV into the DAW: this pad's sound as it plays");
+    }
+    dragChip = 0;
     if (playing)
     {
         grid.proc.releasePad(flatIndex(), e.source.getIndex());
@@ -254,26 +305,37 @@ void PadFileDragButton::mouseDrag(const juce::MouseEvent& e)
 void PadButton::mouseDrag(const juce::MouseEvent& e)
 {
     if (grid.proc.ui.padMode == UiState::PadMode::Cut) { grid.cutSweepTo(e.getEventRelativeTo(&grid).getPosition()); return; }
-    if (dragStarted || e.mods.isPopupMenu() || e.getDistanceFromDragStart() < 12) return;
+    if (dragStarted || e.mods.isPopupMenu() || e.getDistanceFromDragStart() < (dragChip != 0 ? 4 : 12)) return;
     const auto& p = grid.proc.project.state().pads[(size_t) flatIndex()];
     if (!p.assigned) return;
+    // the MIDI handle (or Alt + drag of the pad): the chunk as MIDI; otherwise WAV
+    const bool midi = dragChip == 2 || (dragChip == 0 && e.mods.isAltDown());
+    if (midi && !grid.proc.padMidiAvailable(flatIndex()))
+    {
+        dragStarted = true;
+        grid.proc.setStatus("MIDI needs STEMS on this pad's source (BASS / VOX / INST notes)");
+        return;
+    }
     if (auto* c = juce::DragAndDropContainer::findParentDragContainerFor(this))
     {
         dragStarted = true;
         if (playing) { grid.proc.releasePad(flatIndex(), e.source.getIndex()); playing = false; }
-        juce::Image img(juce::Image::ARGB, 60, 24, true);
+        juce::Image img(juce::Image::ARGB, 84, 24, true);
         {
             juce::Graphics ig(img);
             ig.setColour(grid.proc.project.state().sources[(size_t) p.src].colour.withAlpha(0.9f));
-            ig.fillRoundedRectangle(0, 0, 60, 24, 4);
+            ig.fillRoundedRectangle(0, 0, 84, 24, 4);
             ig.setColour(theme::screen);
             ig.setFont(theme::mono(12.0f, true));
-            ig.drawText(padLabel(flatIndex()), 0, 0, 60, 24, juce::Justification::centred);
+            ig.drawText(padLabel(flatIndex()) + (midi ? " MIDI" : " WAV"), 0, 0, 84, 24, juce::Justification::centred);
         }
-        // Alt + drag: the pad's chunk as MIDI (notes of the audible stems) instead of WAV
-        const bool midi = e.mods.isAltDown();
         c->startDragging((midi ? "padmidi:" : "pad:") + juce::String(flatIndex()), this, juce::ScaledImage(img), true);
     }
+}
+
+void PadButton::mouseMove(const juce::MouseEvent& e)
+{
+    setMouseCursor(chipAt(e.getPosition()) != 0 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
 }
 
 bool PadButton::isInterestedInDragSource(const SourceDetails& d)

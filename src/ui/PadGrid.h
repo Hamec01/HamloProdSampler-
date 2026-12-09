@@ -18,6 +18,8 @@ public:
     void mouseDown(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
+    void mouseMove(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override { setMouseCursor(juce::MouseCursor::NormalCursor); }
     void mouseDoubleClick(const juce::MouseEvent&) override {} // two quick clicks = two hits (handled in mouseDown)
     bool isInterestedInDragSource(const SourceDetails&) override;
     void itemDragEnter(const SourceDetails&) override { dropHover = true; repaint(); }
@@ -39,6 +41,9 @@ private:
     MixKnob vol { MixKnob::Kind::Volume }, pan { MixKnob::Kind::Pan }, flt { MixKnob::Kind::Filter };
     bool knobsShown() const;
     juce::Rectangle<int> lockArea() const; // the lock icon next to the pad number
+    juce::Rectangle<int> dragChipArea(bool midi) const; // WAV / MIDI drag handles on the pad, empty when hidden
+    int chipAt(juce::Point<int> pos) const;              // 0 = none, 1 = WAV, 2 = MIDI
+    int dragChip = 0;                                    // the handle the current press started on
 };
 
 // A button that hands a file to the DAW: drag = the file goes into the DAW, a click only says how.
