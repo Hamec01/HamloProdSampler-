@@ -1473,7 +1473,7 @@ PatternView::PatternView(HPSamplerProcessor& p) : proc(p)
     wavBtn.makeFile = [this] { return dragFile(false); };
     midiBtn.makeFile = [this] { return dragFile(true); };
     wavBtn.setTooltip("Drag into the DAW: MAIN as a WAV loop. Click = save as.");
-    midiBtn.setTooltip("Drag into the DAW: the pad notes as MIDI (C1 = A01). Click = save as.");
+    midiBtn.setTooltip("Drag into the DAW: the pad notes as MIDI (bank A = ch 1 ... D = ch 4, C3 = pad 01). Click = save as.");
     startTimerHz(30);
     refresh();
 }

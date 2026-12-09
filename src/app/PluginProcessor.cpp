@@ -565,7 +565,7 @@ int HPSamplerProcessor::assignToNextEmptyPad(int slot, int64_t start, int64_t en
 {
     int pad = project.firstEmptyPad(ui.bank * kPadsPerBank);
     if (pad < 0) pad = project.firstEmptyPad(0);
-    if (pad < 0) { setStatus("All 64 pads are used - drop onto a pad to replace it"); return -1; }
+    if (pad < 0) { setStatus("All " + juce::String(kNumPads) + " pads are used - drop onto a pad to replace it"); return -1; }
     assignToPad(pad, slot, start, end);
     ui.bank = pad / kPadsPerBank;
     return pad;
@@ -1186,6 +1186,44 @@ juce::File HPSamplerProcessor::writeStemMidiDragFile(int slot, bool originalKey,
     name << " " << juce::String(fileBpm, std::abs(fileBpm - std::round(fileBpm)) < 0.05 ? 0 : 1) << " BPM";
     if (key.known()) name << " " << key.label();
     name << " " << juce::Time::getCurrentTime().formatted("%y%m%d-%H%M%S");
+    const auto f = dir.getNonexistentChildFile(juce::File::createLegalFileName(name), ".mid", false);
+    juce::FileOutputStream os(f);
+    if (!os.openedOk() || !midi.file.writeTo(os)) { error = "Cannot write " + f.getFullPathName(); return {}; }
+    return f;
+}
+
+bool HPSamplerProcessor::padMidiAvailable(int pad) const
+{
+    if (pad < 0 || pad >= kNumPads || !project.state().pads[(size_t) pad].assigned) return false;
+    return stemMidiAvailable(project.state().pads[(size_t) pad].src);
+}
+
+juce::File HPSamplerProcessor::writePadMidiDragFile(int pad, juce::String& error)
+{
+    if (pad < 0 || pad >= kNumPads || !project.state().pads[(size_t) pad].assigned) { error = "The pad is empty"; return {}; }
+    const auto& st = project.state();
+    const auto& p = st.pads[(size_t) pad];
+    const auto d = originalData[(size_t) p.src];
+    if (d == nullptr || d->notes == nullptr) { error = "No stem notes for SRC " + juce::String(p.src + 1) + ": split it into stems first"; return {}; }
+    PadSyncInfo info;
+    const auto job = PadRenderer::makeJob(project, pad, 48000.0, &info);
+    if (job.sourceRate <= 0.0 || job.end <= job.start) { error = "The pad has no sound yet"; return {}; }
+    const double startSec = (double) job.start / job.sourceRate, endSec = (double) job.end / job.sourceRate;
+    const double fileBpm = st.settings.bpm > 20.0 ? st.settings.bpm : 120.0;
+    StemMidi midi;
+    if (!stemNotesInChunkToMidi(st.sources[(size_t) p.src], *d->notes, startSec, endSec, info.timeRatio, job.reverse,
+                                juce::roundToInt(info.totalTranspose), fileBpm, midi))
+    {
+        error = padLabel(pad) + ": no notes inside the pad (BASS / VOX / INST off or silent here; DRUMS has no notes)";
+        return {};
+    }
+    const auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("HamloProd/HPSAMPLER/Drag");
+    if (!dir.createDirectory()) { error = "Cannot create " + dir.getFullPathName(); return {}; }
+    juce::String name = padLabel(pad);
+    if (p.name.isNotEmpty()) name << " " << p.name;
+    name << " " << midi.stems.joinIntoString(" ");
+    name << " " << juce::String(fileBpm, std::abs(fileBpm - std::round(fileBpm)) < 0.05 ? 0 : 1) << " BPM";
+    if (st.settings.key.known()) name << " " << st.settings.key.shifted(st.settings.pitch).label();
     const auto f = dir.getNonexistentChildFile(juce::File::createLegalFileName(name), ".mid", false);
     juce::FileOutputStream os(f);
     if (!os.openedOk() || !midi.file.writeTo(os)) { error = "Cannot write " + f.getFullPathName(); return {}; }

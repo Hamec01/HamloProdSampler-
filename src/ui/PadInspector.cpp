@@ -28,7 +28,7 @@ PadInspector::PadInspector(HPSamplerProcessor& p) : proc(p)
         if (bank < 0) return;
         const auto name = juce::String::charToString(juce::juce_wchar('A' + bank));
         auto opts = juce::MessageBoxOptions::makeOptionsOkCancel(juce::MessageBoxIconType::WarningIcon, "Clear bank " + name,
-                                                                 "Remove the samples from all 16 pads of bank " + name
+                                                                 "Remove the samples from all " + juce::String(kPadsPerBank) + " pads of bank " + name
                                                                  + " and their notes in MAIN?\n(Undo brings them back.)",
                                                                  "Clear", "Cancel", this);
         juce::AlertWindow::showAsync(opts, [this, bank, name, safe = juce::Component::SafePointer<PadInspector>(this)](int result)

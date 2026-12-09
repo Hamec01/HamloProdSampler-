@@ -88,6 +88,61 @@ bool stemNotesToMidi(const SourceSlot& slot, const SourceNotes& notes, double bp
     return out.notes > 0;
 }
 
+bool stemNotesInChunkToMidi(const SourceSlot& slot, const SourceNotes& notes, double startSec, double endSec, double timeRatio,
+                            bool reverse, int transpose, double fileBpm, StemMidi& out)
+{
+    out = {};
+    if (endSec <= startSec || timeRatio <= 0.0) return false;
+    const double bpm = fileBpm > 20.0 ? fileBpm : 120.0;
+    const double ticksPerSec = bpm / 60.0 * kPPQ;
+    constexpr double kMinCut = 0.03; // a note clipped to less than this at a chunk edge is a tail, not a note
+    struct Part { int stem; const std::vector<SourceNote>* list; int channel; };
+    std::vector<Part> parts;
+    for (const Part p : { Part { kStemBass, &notes.bassLine, 1 }, Part { kStemVox, &notes.vox, 2 }, Part { kStemInst, &notes.inst, 3 } })
+        if (stemAudible(slot, p.stem) && !p.list->empty()) parts.push_back(p);
+    if (parts.empty()) return false;
+
+    juce::MidiMessageSequence tempo;
+    tempo.addEvent(juce::MidiMessage::tempoMetaEvent((int) std::llround(60000000.0 / bpm)), 0);
+    tempo.addEvent(juce::MidiMessage::timeSignatureMetaEvent(4, 4), 0);
+    out.file.setTicksPerQuarterNote(kPPQ);
+    std::vector<std::pair<int, juce::MidiMessageSequence>> tracks;
+    for (const auto& p : parts)
+    {
+        juce::MidiMessageSequence seq;
+        int count = 0;
+        for (const auto& n : *p.list)
+        {
+            const double a = std::max(n.start, startSec), b = std::min(n.end, endSec);
+            if (b - a < kMinCut) continue;
+            const int midi = n.midi + transpose;
+            if (midi < 0 || midi > 127) continue;
+            // position inside the pad as it sounds: reversed chunks play from their end
+            const double s0 = reverse ? endSec - b : a - startSec, s1 = reverse ? endSec - a : b - startSec;
+            const double on = s0 * timeRatio * ticksPerSec, off = std::max(on + 1.0, s1 * timeRatio * ticksPerSec);
+            const auto vel = (juce::uint8) juce::jlimit(1, 127, juce::roundToInt(40.0f + 87.0f * juce::jlimit(0.0f, 1.0f, n.amp)));
+            seq.addEvent(juce::MidiMessage::noteOn(p.channel, midi, vel), std::round(on));
+            seq.addEvent(juce::MidiMessage::noteOff(p.channel, midi), std::round(off));
+            ++count;
+        }
+        if (count == 0) continue;
+        seq.updateMatchedPairs();
+        out.notes += count;
+        out.stems.add(stemLabel(p.stem));
+        tracks.emplace_back(p.stem, std::move(seq));
+    }
+    if (out.notes == 0) return false;
+    for (auto& [stem, seq] : tracks)
+    {
+        if (tracks.size() == 1) seq.addSequence(tempo, 0);
+        seq.addEvent(juce::MidiMessage::textMetaEvent(3, stemLabel(stem)), 0); // track name
+        seq.sort();
+        if (tracks.size() > 1 && out.file.getNumTracks() == 0) out.file.addTrack(tempo); // type 1: tempo track first
+        out.file.addTrack(seq);
+    }
+    return true;
+}
+
 std::vector<SourceNote> bassLineOf(std::vector<SourceNote> notes)
 {
     constexpr int kHighest = 55; // G3: above it the BASS stem holds bleed / harmonics, not the line

@@ -41,6 +41,21 @@ private:
     juce::Rectangle<int> lockArea() const; // the lock icon next to the pad number
 };
 
+// A button that hands a file to the DAW: drag = the file goes into the DAW, a click only says how.
+struct PadFileDragButton : juce::TextButton
+{
+    using juce::TextButton::TextButton;
+    std::function<juce::File()> makeFile;
+    bool dragged = false;
+    void mouseDown(const juce::MouseEvent& e) override { dragged = false; juce::TextButton::mouseDown(e); }
+    void mouseDrag(const juce::MouseEvent& e) override;
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (dragged) { setState(juce::Button::buttonNormal); return; } // a drag is not a click
+        juce::TextButton::mouseUp(e);
+    }
+};
+
 class PadGrid : public juce::Component, private juce::Timer
 {
 public:
@@ -81,6 +96,7 @@ private:
     int sweepGroup = -1;      // group being painted, -1 = no sweep
     bool rightClick = false;  // JUCE buttons also "click" with the right button: that one only opens the menu
     juce::TextButton loopBtn { "LOOP" }, revBtn { "REV" }, inspectBtn { "PAD EDIT >" };
+    PadFileDragButton dragWavBtn { "WAV" }, dragMidiBtn { "MIDI" }; // the selected pad's chunk into the DAW
     juce::Label hint;
 };
 } // namespace hps

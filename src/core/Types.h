@@ -10,11 +10,15 @@ namespace hps
 {
 inline constexpr int kNumSources   = 4;
 inline constexpr int kNumBanks     = 4;
-inline constexpr int kPadsPerBank  = 16;
+inline constexpr int kPadsPerBank  = 32;
 inline constexpr int kNumPads      = kNumBanks * kPadsPerBank;
 inline constexpr int kPPQ          = 960;
 inline constexpr int kTicksPerBar  = kPPQ * 4; // 4/4 in v1
-inline constexpr int kBaseMidiNote = 36;       // C1 = bank A pad 1
+// MIDI: every bank has its own channel and the same 32 notes. Bank A = channel 1, B = 2, C = 3, D = 4;
+// pad 1 of each bank = note 60 (C3 in Ableton / Cubase / Reaper naming, C5 in FL Studio), pad 32 = note 91.
+// Channels 5..16 repeat the banks (5 = A ...), so every channel plays something.
+inline constexpr int kBaseMidiNote = 60;
+inline constexpr int kLegacyPadsPerBank = 16; // projects saved before 32-pad banks
 inline constexpr int kMaxChokeGroups = 8;
 inline constexpr int kNumStems     = 4;        // DRUMS, BASS, VOX, INST (HTDemucs drums / bass / vocals / other)
 inline constexpr float kStemMinDb  = -60.0f;   // at or below: the stem is off
@@ -124,6 +128,16 @@ inline juce::Colour sourceColour(int slot)
         case 3: return juce::Colour(0xff3fd48c); // green
         default: return juce::Colour(0xff8a96a3);
     }
+}
+
+// Pad -> MIDI channel (1..4) and note; pad <- channel + note (-1 when the note is outside the 32 pad notes).
+inline int padMidiChannel(int flatPad) noexcept { return flatPad / kPadsPerBank + 1; }
+inline int padMidiNote(int flatPad) noexcept    { return kBaseMidiNote + flatPad % kPadsPerBank; }
+inline int padFromMidi(int channel, int note) noexcept
+{
+    const int p = note - kBaseMidiNote;
+    if (p < 0 || p >= kPadsPerBank || channel < 1) return -1;
+    return ((channel - 1) % kNumBanks) * kPadsPerBank + p;
 }
 
 inline juce::String padLabel(int flatPad)

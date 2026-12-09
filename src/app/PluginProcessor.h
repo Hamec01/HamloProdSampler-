@@ -160,6 +160,10 @@ public:
     juce::File writeDragFile(bool midi, juce::String& error, int onlySource = -1);
     // one pad as heard (project tempo / key, pad gain + pan, fades): the WAV a pad dragged into the DAW drops
     juce::File writePadDragFile(int pad, juce::String& error);
+    // The same chunk as writePadDragFile, as MIDI: the notes of the source's audible stems inside the pad, timed,
+    // reversed and transposed the way the pad plays them.
+    bool padMidiAvailable(int pad) const;
+    juce::File writePadMidiDragFile(int pad, juce::String& error);
     // SRC MIDI: the notes of the audible stems (stemNotesToMidi), in the project key unless originalKey.
     bool stemMidiAvailable(int slot) const;
     juce::File writeStemMidiDragFile(int slot, bool originalKey, juce::String& error);

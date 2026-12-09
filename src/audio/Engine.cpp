@@ -532,7 +532,7 @@ void Engine::process(juce::AudioBuffer<float>& out, juce::MidiBuffer& midi, cons
         const int off = meta.samplePosition;
         if (m.isNoteOn())
         {
-            const int pad = m.getNoteNumber() - kBaseMidiNote;
+            const int pad = padFromMidi(m.getChannel(), m.getNoteNumber());
             if (pad < 0 || pad >= kNumPads) continue;
             if (hostDriving) hostMidiNotes.fetch_add(1);
             else if (s.pads[(size_t) pad].assigned) stopPreviewNow();
@@ -541,7 +541,7 @@ void Engine::process(juce::AudioBuffer<float>& out, juce::MidiBuffer& midi, cons
         }
         else if (m.isNoteOff()) // includes NoteOn velocity 0
         {
-            const int pad = m.getNoteNumber() - kBaseMidiNote;
+            const int pad = padFromMidi(m.getChannel(), m.getNoteNumber());
             addEv(off, 0, pad, 0.0f, kMidiToken | ((uint32_t) m.getChannel() << 8) | (uint32_t) m.getNoteNumber());
         }
         else if (m.isAllNotesOff() || m.isAllSoundOff())

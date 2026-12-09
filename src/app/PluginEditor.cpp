@@ -438,9 +438,11 @@ namespace hps
 bool HPSamplerEditor::shouldDropFilesWhenDraggedExternally(const juce::DragAndDropTarget::SourceDetails& d, juce::StringArray& files, bool& canMoveFiles)
 {
     const auto desc = d.description.toString();
-    if (!desc.startsWith("pad:")) return false;
+    const bool midi = desc.startsWith("padmidi:");
+    if (!midi && !desc.startsWith("pad:")) return false;
     juce::String err;
-    const auto f = proc.writePadDragFile(desc.fromFirstOccurrenceOf("pad:", false, false).getIntValue(), err);
+    const int pad = desc.fromFirstOccurrenceOf(":", false, false).getIntValue();
+    const auto f = midi ? proc.writePadMidiDragFile(pad, err) : proc.writePadDragFile(pad, err);
     proc.setStatus(f.existsAsFile() ? "Dropped into the DAW: " + f.getFileName() : err);
     if (!f.existsAsFile()) return false;
     files.add(f.getFullPathName());

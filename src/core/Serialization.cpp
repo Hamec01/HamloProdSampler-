@@ -77,6 +77,7 @@ juce::String Serialization::toJson(const ProjectState& s)
 {
     auto* root = new Obj();
     root->setProperty("schema", kSchema);
+    root->setProperty("padsPerBank", kPadsPerBank);
 
     juce::Array<juce::var> sources;
     for (const auto& src : s.sources)
@@ -186,6 +187,14 @@ bool Serialization::fromJson(const juce::String& json, ProjectState& out, juce::
     if (v["schema"].toString() != kSchema) { error = "Unknown project schema: " + v["schema"].toString(); return false; }
 
     ProjectState s;
+    // a project saved with 16-pad banks keeps its bank and pad number (old B05 -> B05), not its flat index
+    const int savedPerBank = juce::jlimit(1, 256, get(v, "padsPerBank", kLegacyPadsPerBank));
+    const auto padIndex = [savedPerBank](int saved)
+    {
+        if (saved < 0) return -1;
+        const int bank = saved / savedPerBank, pad = saved % savedPerBank;
+        return bank < kNumBanks && pad < kPadsPerBank ? bank * kPadsPerBank + pad : -1;
+    };
     if (auto* arr = v["sources"].getArray())
         for (int i = 0; i < juce::jmin(kNumSources, arr->size()); ++i)
         {
@@ -227,7 +236,7 @@ bool Serialization::fromJson(const juce::String& json, ProjectState& out, juce::
     if (auto* arr = v["pads"].getArray())
         for (const auto& o : *arr)
         {
-            const int i = get(o, "index", -1);
+            const int i = padIndex(get(o, "index", -1));
             if (i < 0 || i >= kNumPads) continue;
             auto& p = s.pads[(size_t) i];
             p.assigned = true;
@@ -245,7 +254,8 @@ bool Serialization::fromJson(const juce::String& json, ProjectState& out, juce::
         {
             PatternEvent e;
             e.id = o["id"].toString();
-            e.pad = juce::jlimit(0, kNumPads - 1, get(o, "pad", 0));
+            e.pad = padIndex(get(o, "pad", 0));
+            if (e.pad < 0 || e.pad >= kNumPads) continue;
             e.tick = juce::jmax<int64_t>(0, get(o, "tick", (int64_t) 0));
             e.rawTick = get(o, "rawTick", (int64_t) -1);
             e.length = juce::jmax<int64_t>(1, get(o, "length", (int64_t) (kPPQ / 4)));
@@ -291,13 +301,14 @@ juce::MidiFile Serialization::patternToMidi(const ProjectState& s)
     seq.addEvent(juce::MidiMessage::timeSignatureMetaEvent(4, 4), 0);
     for (const auto& e : s.events)
     {
-        const int note = kBaseMidiNote + e.pad;
-        if (note > 127 || e.muted || e.tick >= (int64_t) s.settings.patternBars * kTicksPerBar) continue;
+        if (e.pad < 0 || e.pad >= kNumPads) continue;
+        const int note = padMidiNote(e.pad), ch = padMidiChannel(e.pad); // the bank = the MIDI channel
+        if (e.muted || e.tick >= (int64_t) s.settings.patternBars * kTicksPerBar) continue;
         const auto& p = s.pads[(size_t) e.pad];
         const bool gate = p.assigned && effectivePlayMode(p, s.settings) == PlayMode::Gate;
         const int64_t len = gate ? e.length : std::min<int64_t>(e.length, kPPQ / 8); // OneShot: trigger only
-        seq.addEvent(juce::MidiMessage::noteOn(1, note, (juce::uint8) juce::jlimit(1, 127, juce::roundToInt(e.velocity * 127.0f))), (double) e.tick);
-        seq.addEvent(juce::MidiMessage::noteOff(1, note), (double) (e.tick + std::max<int64_t>(1, len)));
+        seq.addEvent(juce::MidiMessage::noteOn(ch, note, (juce::uint8) juce::jlimit(1, 127, juce::roundToInt(e.velocity * 127.0f))), (double) e.tick);
+        seq.addEvent(juce::MidiMessage::noteOff(ch, note), (double) (e.tick + std::max<int64_t>(1, len)));
     }
     seq.updateMatchedPairs();
     juce::MidiFile f;

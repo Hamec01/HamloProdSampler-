@@ -48,6 +48,13 @@ struct StemMidi { juce::MidiFile file; juce::StringArray stems; int notes = 0; }
 bool stemNotesToMidi(const SourceSlot& slot, const SourceNotes& notes, double bpm, double originSeconds, int transpose, StemMidi& out,
                      double fileBpm = 0.0); // tempo written into the file (the project BPM); 0 = bpm
 
+// The same notes, only those inside one pad's chunk [startSec, endSec) of the source, as the pad plays them:
+// tick 0 = the pad start, times scaled by `timeRatio` (output / input duration: tempo sync and speed), mirrored when
+// `reverse`, transposed by `transpose` semitones; notes that cross the chunk edges are cut there. The file plays at
+// fileBpm (the project BPM). Returns false when nothing audible sounds inside the chunk.
+bool stemNotesInChunkToMidi(const SourceSlot& slot, const SourceNotes& notes, double startSec, double endSec, double timeRatio,
+                            bool reverse, int transpose, double fileBpm, StemMidi& out);
+
 // Mixed audio of a source: sum of the stems at the slot's levels (message thread or worker).
 std::shared_ptr<juce::AudioBuffer<float>> mixStems(const StemSet& set, const SourceSlot& slot, int64_t frames);
 

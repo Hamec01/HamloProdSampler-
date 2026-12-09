@@ -240,6 +240,17 @@ void PadButton::mouseUp(const juce::MouseEvent& e)
     }
 }
 
+void PadFileDragButton::mouseDrag(const juce::MouseEvent& e)
+{
+    if (dragged || !isEnabled()) return;
+    if (e.getDistanceFromDragStart() < 6) { juce::TextButton::mouseDrag(e); return; }
+    dragged = true;
+    setState(juce::Button::buttonNormal);
+    const auto f = makeFile ? makeFile() : juce::File();
+    if (f.existsAsFile())
+        juce::DragAndDropContainer::performExternalDragDropOfFiles({ f.getFullPathName() }, false, this);
+}
+
 void PadButton::mouseDrag(const juce::MouseEvent& e)
 {
     if (grid.proc.ui.padMode == UiState::PadMode::Cut) { grid.cutSweepTo(e.getEventRelativeTo(&grid).getPosition()); return; }
@@ -259,7 +270,9 @@ void PadButton::mouseDrag(const juce::MouseEvent& e)
             ig.setFont(theme::mono(12.0f, true));
             ig.drawText(padLabel(flatIndex()), 0, 0, 60, 24, juce::Justification::centred);
         }
-        c->startDragging("pad:" + juce::String(flatIndex()), this, juce::ScaledImage(img), true);
+        // Alt + drag: the pad's chunk as MIDI (notes of the audible stems) instead of WAV
+        const bool midi = e.mods.isAltDown();
+        c->startDragging((midi ? "padmidi:" : "pad:") + juce::String(flatIndex()), this, juce::ScaledImage(img), true);
     }
 }
 
@@ -321,7 +334,23 @@ PadGrid::PadGrid(HPSamplerProcessor& p) : proc(p)
     editBtn.setTooltip("Click a pad to select it for editing - it does NOT play");
     performBtn.onClick = [this] { proc.ui.padMode = UiState::PadMode::Perform; refresh(); };
     editBtn.onClick = [this] { proc.ui.padMode = UiState::PadMode::Edit; refresh(); };
-    for (auto* b : { &performBtn, &editBtn, &gateBtn, &oneShotBtn, &toggleBtn, &retrigBtn, &layerBtn, &loopBtn, &revBtn, &inspectBtn })
+    const auto padFile = [this](bool midi)
+    {
+        juce::String err;
+        const int pad = proc.editRefPad();
+        const auto f = midi ? proc.writePadMidiDragFile(pad, err) : proc.writePadDragFile(pad, err);
+        proc.setStatus(f.existsAsFile() ? "Into the DAW: " + f.getFileName() : err);
+        return f;
+    };
+    dragWavBtn.makeFile = [padFile] { return padFile(false); };
+    dragMidiBtn.makeFile = [padFile] { return padFile(true); };
+    dragWavBtn.onClick = [this] { proc.setStatus("Drag WAV into the DAW: the selected pad's sound as it plays (or drag the pad itself)"); };
+    dragMidiBtn.onClick = [this] { proc.setStatus("Drag MIDI into the DAW: the stem notes inside the selected pad (or Alt + drag the pad)"); };
+    dragWavBtn.setTooltip("Drag into the DAW: this pad's chunk as WAV, as it plays (tempo, key, envelope). Dragging the pad does the same.");
+    dragMidiBtn.setTooltip("Drag into the DAW: the same chunk as MIDI - the notes of the audible stems (BASS / VOX / INST) inside the pad, "
+                           "timed, reversed and transposed like the pad. Alt + drag a pad does the same. Needs SPLIT STEMS on its source.");
+    for (auto* b : { &performBtn, &editBtn, &gateBtn, &oneShotBtn, &toggleBtn, &retrigBtn, &layerBtn, &loopBtn, &revBtn, &inspectBtn,
+                     static_cast<juce::TextButton*>(&dragWavBtn), static_cast<juce::TextButton*>(&dragMidiBtn) })
     {
         b->setWantsKeyboardFocus(false);
         addAndMakeVisible(*b);
@@ -631,6 +660,8 @@ void PadGrid::updateStrip()
     loopBtn.setToggleState(p.assigned && p.s.loop, juce::dontSendNotification);
     revBtn.setToggleState(p.assigned && p.s.reverse, juce::dontSendNotification);
     for (auto* b : { &gateBtn, &oneShotBtn, &toggleBtn, &retrigBtn, &layerBtn, &loopBtn, &revBtn, &inspectBtn }) b->setEnabled(p.assigned);
+    dragWavBtn.setEnabled(p.assigned);
+    dragMidiBtn.setEnabled(proc.padMidiAvailable(pad));
     for (auto& b : cutBtns) b.setEnabled(p.assigned || picking);
     juce::String h;
     if (picking) h = proc.ui.cutPaint > 0 ? "PICK: click or sweep over pads - they join cut group " + juce::String(proc.ui.cutPaint) + " (again: leave it). PICK or Esc = done"
@@ -646,7 +677,7 @@ void PadGrid::updateStrip()
         h = others.isEmpty() ? "Cut group " + juce::String(p.s.chokeGroup) + ": put another pad in this group to make them cut each other"
                              : "Cut group " + juce::String(p.s.chokeGroup) + ": stops " + others.joinIntoString(", ") + " (and they stop it)";
     }
-    else h = "Hit = play (MIDI C1 = A01). Right-click = options. Drag a pad onto MAIN to place it.";
+    else h = "Hit = play (MIDI: bank = channel, C3 = pad 01). Right-click = options. Drag a pad onto MAIN to place it.";
     hint.setText(h, juce::dontSendNotification);
 }
 
@@ -692,6 +723,9 @@ void PadGrid::resized()
     loopBtn.setBounds(strip.removeFromLeft(52).reduced(2));
     revBtn.setBounds(strip.removeFromLeft(46).reduced(2));
     inspectBtn.setBounds(strip.removeFromRight(100).reduced(2));
+    strip.removeFromRight(6);
+    dragMidiBtn.setBounds(strip.removeFromRight(52).reduced(2));
+    dragWavBtn.setBounds(strip.removeFromRight(48).reduced(2));
     hint.setBounds(strip.reduced(6, 0));
 
     auto left = r.removeFromLeft(96);
@@ -701,9 +735,9 @@ void PadGrid::resized()
     performBtn.setBounds(left.removeFromTop(bh).reduced(2));
     editBtn.setBounds(left.removeFromTop(bh).reduced(2));
 
-    // one row of 16 when wide enough, else 2 x 8
-    const bool oneRow = r.getWidth() / 16 >= 80 && r.getHeight() < 140;
-    const int cols = oneRow ? 16 : 8, rows = oneRow ? 1 : 2;
+    // 32 pads: 2 x 16 or 4 x 8, whichever gives the larger (squarer) pads
+    const auto side = [&](int c) { return juce::jmin(r.getWidth() / c, r.getHeight() / (kPadsPerBank / c)); };
+    const int cols = side(16) >= side(8) ? 16 : 8, rows = kPadsPerBank / cols;
     const int w = r.getWidth() / cols, h = r.getHeight() / rows;
     for (int i = 0; i < kPadsPerBank; ++i)
         pads[i]->setBounds(r.getX() + (i % cols) * w, r.getY() + (i / cols) * h, w, h);
