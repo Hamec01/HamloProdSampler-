@@ -129,6 +129,7 @@ juce::String Serialization::toJson(const ProjectState& s)
         o->setProperty("end", (juce::int64) p.end);
         o->setProperty("name", p.name);
         o->setProperty("settings", padSettingsToVar(p.s));
+        if (p.locked) o->setProperty("locked", true);
         pads.add(juce::var(o));
     }
     root->setProperty("pads", pads);
@@ -153,6 +154,7 @@ juce::String Serialization::toJson(const ProjectState& s)
     so->setProperty("bpm", st.bpm);
     so->setProperty("keyRoot", st.key.root);
     so->setProperty("keyMode", st.key.mode);
+    so->setProperty("pitch", st.pitch);
     so->setProperty("anchorSrc", st.anchorSrc);
     so->setProperty("followHostTempo", st.followHostTempo);
     so->setProperty("grid", (int) st.grid);
@@ -235,6 +237,7 @@ bool Serialization::fromJson(const juce::String& json, ProjectState& out, juce::
             p.end = get(o, "end", (int64_t) 0);
             p.name = o["name"].toString();
             p.s = padSettingsFromVar(o["settings"]);
+            p.locked = get(o, "locked", false);
             if (p.end <= p.start) p.assigned = false;
         }
     if (auto* arr = v["events"].getArray())
@@ -256,6 +259,7 @@ bool Serialization::fromJson(const juce::String& json, ProjectState& out, juce::
     st.bpm = juce::jlimit(20.0, 400.0, get(so, "bpm", st.bpm));
     st.key.root = juce::jlimit(-1, 11, get(so, "keyRoot", -1));
     st.key.mode = juce::jlimit(0, 1, get(so, "keyMode", 0));
+    st.pitch = juce::jlimit(-24, 24, get(so, "pitch", 0));
     st.anchorSrc = juce::jlimit(-1, kNumSources - 1, get(so, "anchorSrc", -1));
     st.followHostTempo = get(so, "followHostTempo", st.followHostTempo);
     st.grid = (GridDiv) juce::jlimit(0, (int) GridDiv::Off, get(so, "grid", (int) st.grid));

@@ -101,6 +101,7 @@ private:
     void chopParamChanged();      // live: the candidates follow the tool's settings
     juce::String chopHint() const;
     void mapToPads(int fromPad, bool replace);
+    void autoMapToPads(const juce::String& note = {}); // AUTO PADS on: the candidates replace the unlocked pads of the bank
     void setLengthMode(LengthMode m);
     void tap();
     void finishTap(bool apply);
@@ -157,7 +158,7 @@ private:
     juce::ComboBox toolBox, focusBox;
     juce::Slider amount;
     juce::Label amountLabel;
-    juce::TextButton runBtn { "FIND" }, mapBtn { "-> PADS" }, acceptBtn { "ACCEPT" }, clearCandBtn { "CLEAR" };
+    juce::TextButton runBtn { "FIND" }, autoMapBtn { "AUTO PADS" }, mapBtn { "-> PADS" }, acceptBtn { "ACCEPT" }, clearCandBtn { "CLEAR" };
     juce::Label candInfo;
 
     // selection bar

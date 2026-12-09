@@ -810,7 +810,7 @@ SourceView::SourceView(HPSamplerProcessor& p) : proc(p)
     addAndMakeVisible(canvas);
     addAndMakeVisible(stemStrip);
     for (auto* b : std::initializer_list<juce::TextButton*> { &loadBtn, &clearBtn, &anchorBtn, &bpmBtn, &keyBtn, &halfBtn, &doubleBtn, &waveBtn, &splitBtn, &midiBtn,
-                     &runBtn, &mapBtn, &acceptBtn, &clearCandBtn, &sMinus, &sPlus, &eMinus, &ePlus, &zoomSelBtn, &zoomAllBtn,
+                     &runBtn, &autoMapBtn, &mapBtn, &acceptBtn, &clearCandBtn, &sMinus, &sPlus, &eMinus, &ePlus, &zoomSelBtn, &zoomAllBtn,
                      &loopBtn, &autoBtn, &assignBtn, &assignModeBtn, &tapBtn, &gridBtn, &hearBtn, &cutBtn, &mapMenuBtn })
     {
         addAndMakeVisible(*b);
@@ -925,6 +925,16 @@ SourceView::SourceView(HPSamplerProcessor& p) : proc(p)
     hearBtn.setTooltip("Listen to the sample the way pads will play it: at the project tempo and key");
     hearBtn.onClick = [this] { proc.ui.hearFitted = hearBtn.getToggleState(); proc.updateFit(); refresh(); };
     runBtn.onClick = [this] { runChopTool(true); };
+    autoMapBtn.setClickingTogglesState(true);
+    autoMapBtn.setTooltip("AUTO PADS: every FIND puts the chops straight on the pads of this bank. "
+                          "FIND again replaces them with the next spots. A LOCKED pad (lock icon on the pad) is never changed.");
+    autoMapBtn.onClick = [this]
+    {
+        proc.ui.autoMapPads = autoMapBtn.getToggleState();
+        if (proc.ui.autoMapPads && !view().candidates.empty()) autoMapToPads();
+        else proc.setStatus(proc.ui.autoMapPads ? "AUTO PADS on: FIND puts the chops on the pads" : "AUTO PADS off: -> PADS puts them on pads");
+        updateHeader();
+    };
     mapBtn.setTooltip("Put all chops on the free pads of this bank and on (one click, Undo-able). Occupied pads are never overwritten.");
     mapBtn.onClick = [this]
     {
@@ -1158,7 +1168,7 @@ void SourceView::updateHeader()
         midiBtn.setTooltip(tip);
     }
     const bool have = d != nullptr;
-    for (auto* b : { &clearBtn, &anchorBtn, &bpmBtn, &keyBtn, &halfBtn, &doubleBtn, &runBtn, &mapBtn, &acceptBtn, &clearCandBtn,
+    for (auto* b : { &clearBtn, &anchorBtn, &bpmBtn, &keyBtn, &halfBtn, &doubleBtn, &runBtn, &autoMapBtn, &mapBtn, &acceptBtn, &clearCandBtn,
                      &sMinus, &sPlus, &eMinus, &ePlus, &zoomSelBtn, &zoomAllBtn, &assignBtn, &assignModeBtn,
                      &tapBtn, &hearBtn, &cutBtn, &mapMenuBtn })
         b->setEnabled(have || b == &clearBtn ? !s.empty() : false);
@@ -1218,6 +1228,7 @@ void SourceView::updateHeader()
     hearBtn.setToggleState(proc.ui.hearFitted, juce::dontSendNotification);
     if (!tapArmed) tapBtn.setButtonText("TAP");
     tapBtn.setToggleState(tapArmed, juce::dontSendNotification);
+    autoMapBtn.setToggleState(proc.ui.autoMapPads, juce::dontSendNotification);
     mapBtn.setButtonText("-> PADS (" + juce::String((int) v.candidates.size()) + ")");
     selectionChanged();
     snapBox.setSelectedId(proc.ui.snap == SnapMode::Transient ? 1 : proc.ui.snap == SnapMode::Grid ? 2 : proc.ui.snap == SnapMode::ZeroCross ? 3 : 4,
@@ -1344,6 +1355,7 @@ void SourceView::resized()
         amount.setBounds(chop.removeFromLeft(150).reduced(2));
     }
     runBtn.setBounds(chop.removeFromLeft(64).reduced(2));
+    autoMapBtn.setBounds(chop.removeFromLeft(84).reduced(2));
     clearCandBtn.setBounds(chop.removeFromRight(60).reduced(2));
     acceptBtn.setBounds(chop.removeFromRight(70).reduced(2));
     mapMenuBtn.setBounds(chop.removeFromRight(24).reduced(1, 2));
@@ -1564,8 +1576,25 @@ void SourceView::runChopTool(bool again)
     ChopEngine::applyLength(c, proc.ui.chopLength, d->numFrames);
     v.candidates = std::move(c);
     v.selectedCandidate = -1;
-    if (!v.candidates.empty()) proc.setStatus(juce::String((int) v.candidates.size()) + " chops" + (note.isNotEmpty() ? ", " + note : juce::String()) + ". -> PADS puts them on pads.");
+    if (!v.candidates.empty() && proc.ui.autoMapPads) autoMapToPads(note);
+    else if (!v.candidates.empty()) proc.setStatus(juce::String((int) v.candidates.size()) + " chops" + (note.isNotEmpty() ? ", " + note : juce::String()) + ". -> PADS puts them on pads.");
     refresh();
+}
+
+void SourceView::autoMapToPads(const juce::String& note)
+{
+    auto& v = view();
+    if (v.candidates.empty()) return;
+    const int bank = proc.ui.bank;
+    int locked = 0;
+    const int done = proc.autoMapCandidates(slot, v.candidates, bank, locked);
+    const int first = bank * kPadsPerBank;
+    juce::String msg = juce::String(done) + " chops on pads " + padLabel(first) + " - " + padLabel(first + kPadsPerBank - 1);
+    if (locked > 0) msg << ", " << juce::String(locked) << " locked kept";
+    if (done < (int) v.candidates.size()) msg << " (" << juce::String((int) v.candidates.size() - done) << " did not fit)";
+    if (note.isNotEmpty()) msg << ", " << note;
+    proc.setStatus(msg + ".  FIND = next spots, Ctrl+Z = undo");
+    proc.listenersChanged();
 }
 
 void SourceView::chopParamChanged()

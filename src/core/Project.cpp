@@ -121,7 +121,7 @@ void Project::setSourceData(std::shared_ptr<const SourceData> data)
 int Project::firstEmptyPad(int fromFlat) const
 {
     for (int i = juce::jmax(0, fromFlat); i < kNumPads; ++i)
-        if (!current.pads[(size_t) i].assigned) return i;
+        if (!current.pads[(size_t) i].assigned && !current.pads[(size_t) i].locked) return i;
     return -1;
 }
 

@@ -60,6 +60,27 @@ void PadButton::updateKnobs()
     flt.setValueQuietly(hzToFilterKnob(p.s.hpHz, p.s.lpHz));
 }
 
+juce::Rectangle<int> PadButton::lockArea() const
+{
+    const auto inner = getLocalBounds().reduced(3).reduced(7, 10);
+    return { inner.getX() + 30, inner.getY() - 2, 18, 18 };
+}
+
+static void drawLock(juce::Graphics& g, juce::Rectangle<float> r, bool locked)
+{
+    r = r.withSizeKeepingCentre(10.0f, 12.0f);
+    const auto body = r.removeFromBottom(7.0f);
+    juce::Path shackle;
+    const float w = 6.0f, x = body.getCentreX() - w / 2, top = r.getY() + 0.5f;
+    shackle.startNewSubPath(x, body.getY());
+    shackle.lineTo(x, top + w / 2);
+    shackle.addCentredArc(x + w / 2, top + w / 2, w / 2, w / 2, 0.0f, -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi);
+    shackle.lineTo(x + w, locked ? body.getY() : body.getY() - 2.5f);
+    g.strokePath(shackle, juce::PathStrokeType(1.4f));
+    if (locked) g.fillRoundedRectangle(body, 1.5f);
+    else g.drawRoundedRectangle(body, 1.5f, 1.2f);
+}
+
 void PadButton::paint(juce::Graphics& g)
 {
     const auto& st = grid.proc.project.state();
@@ -142,6 +163,11 @@ void PadButton::paint(juce::Graphics& g)
         g.setFont(theme::ui(10.5f));
         g.drawFittedText(mark ? "hit = cut here" : "empty\ndrop a selection", inner, juce::Justification::centred, 2);
     }
+    if (p.assigned || p.locked)
+    {
+        g.setColour(p.locked ? theme::accent : theme::textDim.withAlpha(0.45f));
+        drawLock(g, lockArea().toFloat(), p.locked);
+    }
     if (p.assigned && grid.proc.isPadRendering(pad)) // still the old sound
     {
         const auto chip = r.withSizeKeepingCentre(juce::jmin(84.0f, r.getWidth() - 12.0f), 16.0f);
@@ -170,6 +196,10 @@ void PadButton::mouseDown(const juce::MouseEvent& e)
     const int pad = flatIndex();
     dragStarted = false;
     if (e.mods.isPopupMenu()) { grid.showPadMenu(pad, this); return; } // never makes a sound
+    {
+        const auto& p = grid.proc.project.state().pads[(size_t) pad];
+        if ((p.assigned || p.locked) && lockArea().contains(e.getPosition())) { grid.proc.toggleLock(pad); dragStarted = true; return; } // no sound
+    }
     auto& ui = grid.proc.ui;
     switch (ui.padMode)
     {
@@ -519,6 +549,8 @@ void PadGrid::showPadMenu(int pad, juce::Component* target)
     m.addItem(3, "Loop", a, p.s.loop);
     m.addItem(4, "Reverse", a, p.s.reverse);
     m.addSeparator();
+    m.addItem(40, "Lock (FIND / -> PADS never change it)", a || p.locked, p.locked);
+    m.addSeparator();
     m.addItem(5, "Copy", a);
     m.addItem(6, "Paste");
     m.addItem(7, "Rename...", a);
@@ -537,6 +569,7 @@ void PadGrid::showPadMenu(int pad, juce::Component* target)
         else if (r == 3) set("Loop", [](PadSettings& s) { s.loop = !s.loop; });
         else if (r == 4) set("Reverse", [](PadSettings& s) { s.reverse = !s.reverse; });
         else if (r == 9) proc.togglePadToEnd(pad);
+        else if (r == 40) proc.toggleLock(pad);
         else if (r == 5) proc.copyPad(pad);
         else if (r == 6) proc.pastePad(pad);
         else if (r == 8) proc.clearPad(pad);

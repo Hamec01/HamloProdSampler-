@@ -87,6 +87,7 @@ struct Pad
     int64_t      start = 0, end = 0; // pad-local copy of the range (editing one pad never moves another)
     juce::String name;
     PadSettings  s;
+    bool         locked = false; // LOCK: auto-map, replace, paste and bank clear never change this pad's sample
 };
 
 struct PatternEvent
@@ -104,6 +105,7 @@ struct ProjectSettings
 {
     double     bpm = 120.0;
     MusicalKey key;                 // project target key (unknown = no auto transpose)
+    int        pitch = 0;           // master pitch over every pad and the source audition, semitones -24..+24
     int        anchorSrc = -1;      // source the BPM/key was taken from (display only)
     bool       followHostTempo = true;
     GridDiv    grid = GridDiv::Sixteenth;

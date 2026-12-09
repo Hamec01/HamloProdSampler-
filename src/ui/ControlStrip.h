@@ -13,10 +13,12 @@ public:
     juce::Colour subColour = theme::textDim, valueColour = theme::accent;
     std::function<void()> onClick;
     std::function<void(float delta, bool fine)> onWheel;
+    std::function<void()> onDoubleClick;
     void paint(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
+    void mouseDoubleClick(const juce::MouseEvent&) override;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
@@ -42,11 +44,13 @@ private:
     bool rightClick = false;
     void bpmMenu();
     void keyMenu();
+    void pitchMenu();
+    void setPitch(int semitones);
     void gridMenu();
     void syncMenu();
 
     HPSamplerProcessor& proc;
-    DisplayChip now, bpm, key, grid, sync;
+    DisplayChip now, bpm, key, pitch, grid, sync;
     juce::TextButton playBtn { "PLAY" }, stopBtn { "STOP" }, recBtn { "REC" }, metroBtn { "METRO" };
     juce::TextButton captureBtn { "CAPTURE" }, countBtn { "1-2-3-4" };
     int captureTick = 0;

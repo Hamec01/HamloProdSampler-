@@ -140,7 +140,7 @@ PadRenderJob PadRenderer::makeJob(const Project& project, int pad, double target
     const bool keyFollow = p.s.followKey && job.sync != SyncMode::Off && job.sync != SyncMode::Repitch
                            && srcKey.known() && st.settings.key.known();
     const int keyShift = keyFollow ? keyTransposeSemitones(srcKey, st.settings.key) : 0;
-    const float user = p.s.pitch + p.s.fine / 100.0f;
+    const float user = p.s.pitch + p.s.fine / 100.0f + (float) juce::jlimit(-24, 24, st.settings.pitch); // pad + master PITCH
     const double userSpeed = juce::jlimit(0.125, 8.0, (double) p.s.speed);
 
     switch (job.sync)
@@ -236,11 +236,14 @@ PadRenderJob PadRenderer::makeFitJob(const Project& project, int slot, double ta
     job.end = d->numFrames;
     job.fadeInMs = job.fadeOutMs = 0.0f;
     job.sync = st.settings.sync;
-    if (job.sync == SyncMode::Repitch && bpm > 20.0) job.speed = juce::jlimit(0.125, 8.0, proj / bpm);
+    const int master = juce::jlimit(-24, 24, st.settings.pitch); // master PITCH: heard here too, like on the pads
+    if (job.sync == SyncMode::Repitch)
+        job.speed = juce::jlimit(0.125, 8.0, (bpm > 20.0 ? proj / bpm : 1.0) * std::pow(2.0, master / 12.0));
     if (job.sync == SyncMode::Stretch)
     {
         if (bpm > 20.0) job.timeRatio = juce::jlimit(0.125, 8.0, bpm / proj);
         if (key.known() && st.settings.key.known()) job.transpose = (float) keyTransposeSemitones(key, st.settings.key);
+        job.transpose += (float) master;
     }
     return job;
 }

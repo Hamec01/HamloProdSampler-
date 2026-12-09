@@ -32,6 +32,8 @@ void DisplayChip::mouseDrag(const juce::MouseEvent& e)
     }
 }
 
+void DisplayChip::mouseDoubleClick(const juce::MouseEvent&) { if (onDoubleClick) onDoubleClick(); }
+
 void DisplayChip::mouseUp(const juce::MouseEvent& e)
 {
     if (!dragged && !e.mouseWasDraggedSinceMouseDown() && onClick) onClick();
@@ -46,9 +48,10 @@ void DisplayChip::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWhe
 
 ControlStrip::ControlStrip(HPSamplerProcessor& p) : proc(p)
 {
-    for (auto* c : { &now, &bpm, &key, &grid, &sync }) addAndMakeVisible(*c);
+    for (auto* c : { &now, &bpm, &key, &pitch, &grid, &sync }) addAndMakeVisible(*c);
     bpm.caption = "PROJECT BPM";
     key.caption = "PROJECT KEY";
+    pitch.caption = "PITCH";
     grid.caption = "GRID";
     sync.caption = "SYNC";
     now.caption = "NOW PLAYING";
@@ -60,6 +63,10 @@ ControlStrip::ControlStrip(HPSamplerProcessor& p) : proc(p)
     sync.setTooltip("How pads follow the project: STRETCH = tempo and key independent, REPITCH = vintage speed+pitch, OFF = as recorded.");
     bpm.onClick = [this] { bpmMenu(); };
     key.onClick = [this] { keyMenu(); };
+    pitch.setTooltip("Master pitch of every pad, -24..+24 semitones (0 = as set). Drag up/down or wheel, click for the list, double-click = 0.");
+    pitch.onClick = [this] { pitchMenu(); };
+    pitch.onWheel = [this](float d, bool) { setPitch(proc.project.state().settings.pitch + (d > 0 ? 1 : -1)); };
+    pitch.onDoubleClick = [this] { setPitch(0); };
     grid.onClick = [this] { gridMenu(); };
     sync.onClick = [this] { syncMenu(); };
     bpm.onWheel = [this](float d, bool fine)
@@ -183,7 +190,10 @@ void ControlStrip::refresh()
     grid.sub = st.snap ? "snap on" : "snap off";
     sync.value = st.sync == SyncMode::Stretch ? "STRETCH" : st.sync == SyncMode::Repitch ? "REPITCH" : "OFF";
     sync.sub = st.sync == SyncMode::Stretch ? "tempo + key independent" : st.sync == SyncMode::Repitch ? "speed = pitch (vintage)" : "as recorded";
-    for (auto* c : { &bpm, &key, &grid, &sync }) c->repaint();
+    pitch.value = st.pitch == 0 ? juce::String("0") : (st.pitch > 0 ? "+" : "") + juce::String(st.pitch);
+    pitch.sub = st.pitch == 0 ? "semitones" : juce::String(std::abs(st.pitch) >= 12 ? "oct " : "") + (st.pitch > 0 ? "up" : "down");
+    pitch.valueColour = st.pitch == 0 ? theme::accent : theme::warn;
+    for (auto* c : { &bpm, &key, &pitch, &grid, &sync }) c->repaint();
 
     cutOff.setToggleState(st.mono == MonoMode::Off, juce::dontSendNotification);
     cutSrc.setToggleState(st.mono == MonoMode::PerSource, juce::dontSendNotification);
@@ -345,6 +355,30 @@ void ControlStrip::keyMenu()
     });
 }
 
+void ControlStrip::setPitch(int semitones)
+{
+    const int v = juce::jlimit(-24, 24, semitones);
+    if (v == proc.project.state().settings.pitch) return;
+    proc.project.beginGesture("Pitch");
+    proc.project.edit("Pitch", [v](ProjectState& s) { s.settings.pitch = v; });
+    proc.project.endGesture();
+}
+
+void ControlStrip::pitchMenu()
+{
+    const int cur = proc.project.state().settings.pitch;
+    juce::PopupMenu m;
+    auto item = [&](int v) { m.addItem(1000 + v, v == 0 ? juce::String("0  (reset)") : (v > 0 ? "+" : "") + juce::String(v), true, v == cur); };
+    for (int v = 24; v >= 13; --v) item(v);
+    m.addColumnBreak();
+    for (int v = 12; v >= 1; --v) item(v);
+    m.addColumnBreak();
+    for (int v = 0; v >= -11; --v) item(v);
+    m.addColumnBreak();
+    for (int v = -12; v >= -24; --v) item(v);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pitch), [this](int r) { if (r >= 1000 - 24) setPitch(r - 1000); });
+}
+
 void ControlStrip::gridMenu()
 {
     const auto& st = proc.project.state().settings;
@@ -380,8 +414,11 @@ void ControlStrip::paint(juce::Graphics& g)
 void ControlStrip::resized()
 {
     auto r = getLocalBounds().reduced(6, 3);
-    const int chipW = juce::jlimit(84, 140, (r.getWidth() - 686 - 84) / 5);
-    for (auto* c : { &now, &bpm, &key, &grid, &sync }) c->setBounds(r.removeFromLeft(chipW));
+    const int pitchW = 74;
+    const int chipW = juce::jlimit(84, 140, (r.getWidth() - 686 - 84 - pitchW) / 5);
+    for (auto* c : { &now, &bpm, &key }) c->setBounds(r.removeFromLeft(chipW));
+    pitch.setBounds(r.removeFromLeft(pitchW));
+    for (auto* c : { &grid, &sync }) c->setBounds(r.removeFromLeft(chipW));
     r.removeFromLeft(6);
     auto col = [&](int w) { return r.removeFromLeft(w); };
     auto tr = col(250);

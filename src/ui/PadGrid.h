@@ -38,6 +38,7 @@ private:
     bool dragStarted = false;
     MixKnob vol { MixKnob::Kind::Volume }, pan { MixKnob::Kind::Pan }, flt { MixKnob::Kind::Filter };
     bool knobsShown() const;
+    juce::Rectangle<int> lockArea() const; // the lock icon next to the pad number
 };
 
 class PadGrid : public juce::Component, private juce::Timer

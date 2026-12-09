@@ -538,6 +538,7 @@ void HPSamplerProcessor::stemsChanged(int slot)
 void HPSamplerProcessor::assignToPad(int pad, int slot, int64_t start, int64_t end, const juce::String& name)
 {
     if (pad < 0 || pad >= kNumPads || end <= start) return;
+    if (project.state().pads[(size_t) pad].locked) { setStatus(padLabel(pad) + " is locked - unlock it to change its sample"); return; }
     project.edit("Assign " + padLabel(pad), [&](ProjectState& s)
     {
         Slice sl { newId(), slot, start, end, {} };
@@ -578,7 +579,7 @@ int HPSamplerProcessor::mapCandidatesToEmptyPads(int slot, const std::vector<Cho
         int next = fromPad;
         for (const auto& cand : c)
         {
-            while (!replace && next < kNumPads && s.pads[(size_t) next].assigned) ++next;
+            while (next < kNumPads && (s.pads[(size_t) next].locked || (!replace && s.pads[(size_t) next].assigned))) ++next;
             if (next >= kNumPads) break;
             Slice sl { newId(), slot, cand.start, cand.end, cand.origin };
             s.slices.push_back(sl);
@@ -596,6 +597,57 @@ int HPSamplerProcessor::mapCandidatesToEmptyPads(int slot, const std::vector<Cho
         }
     });
     return count;
+}
+
+int HPSamplerProcessor::autoMapCandidates(int slot, const std::vector<ChopCandidate>& c, int bank, int& skippedLocked)
+{
+    int count = 0;
+    skippedLocked = 0;
+    if (bank < 0 || bank >= kNumBanks) return 0;
+    const int first = bank * kPadsPerBank, last = first + kPadsPerBank;
+    project.edit("Auto chops to pads", [&](ProjectState& s)
+    {
+        int next = first;
+        for (const auto& cand : c)
+        {
+            while (next < last && s.pads[(size_t) next].locked) { ++next; ++skippedLocked; }
+            if (next >= last) break;
+            Slice sl { newId(), slot, cand.start, cand.end, cand.origin };
+            s.slices.push_back(sl);
+            auto& p = s.pads[(size_t) next];
+            const bool keepSettings = p.assigned && p.src == slot; // a new round keeps what was set on the pad
+            const auto settings = p.s;
+            p = Pad {};
+            if (keepSettings) p.s = settings;
+            else p.s.chokeGroup = throughCutGroup(s, slot, cand.end);
+            p.assigned = true;
+            p.sliceId = sl.id;
+            p.src = slot;
+            p.start = cand.start;
+            p.end = cand.end;
+            p.name = cand.origin + " " + juce::String(count + 1);
+            ++count;
+            ++next;
+        }
+        // the previous round had more chops: its leftovers go, other sources' pads stay
+        for (int i = next; i < last; ++i)
+        {
+            auto& p = s.pads[(size_t) i];
+            if (p.locked) { ++skippedLocked; continue; }
+            if (!p.assigned || p.src != slot) continue;
+            p = Pad {};
+            s.events.erase(std::remove_if(s.events.begin(), s.events.end(), [i](const PatternEvent& e) { return e.pad == i; }), s.events.end());
+        }
+    });
+    return count;
+}
+
+void HPSamplerProcessor::toggleLock(int pad)
+{
+    if (pad < 0 || pad >= kNumPads) return;
+    const bool on = !project.state().pads[(size_t) pad].locked;
+    project.edit((on ? "Lock " : "Unlock ") + padLabel(pad), [&](ProjectState& s) { s.pads[(size_t) pad].locked = on; });
+    setStatus(padLabel(pad) + (on ? " locked: FIND / -> PADS will not change it" : " unlocked"));
 }
 
 int HPSamplerProcessor::throughCutGroup(const ProjectState& s, int slot, int64_t end) const
@@ -692,6 +744,7 @@ void HPSamplerProcessor::togglePadToEnd(int pad)
 
 void HPSamplerProcessor::clearPad(int pad)
 {
+    if (project.state().pads[(size_t) pad].locked) { setStatus(padLabel(pad) + " is locked - unlock it first"); return; }
     project.edit("Clear " + padLabel(pad), [&](ProjectState& s)
     {
         s.pads[(size_t) pad] = Pad {};
@@ -704,13 +757,13 @@ int HPSamplerProcessor::clearBank(int bank)
     if (bank < 0 || bank >= kNumBanks) return 0;
     int n = 0;
     const int first = bank * kPadsPerBank;
-    for (int i = first; i < first + kPadsPerBank; ++i) n += project.state().pads[(size_t) i].assigned ? 1 : 0;
+    for (int i = first; i < first + kPadsPerBank; ++i) n += project.state().pads[(size_t) i].assigned && !project.state().pads[(size_t) i].locked ? 1 : 0;
     if (n == 0) return 0;
     project.edit("Clear bank " + juce::String::charToString(juce::juce_wchar('A' + bank)), [&](ProjectState& s)
     {
-        for (int i = first; i < first + kPadsPerBank; ++i) s.pads[(size_t) i] = Pad {};
+        for (int i = first; i < first + kPadsPerBank; ++i) if (!s.pads[(size_t) i].locked) s.pads[(size_t) i] = Pad {};
         s.events.erase(std::remove_if(s.events.begin(), s.events.end(),
-                                      [&](const PatternEvent& e) { return e.pad >= first && e.pad < first + kPadsPerBank; }), s.events.end());
+                                      [&](const PatternEvent& e) { return e.pad >= first && e.pad < first + kPadsPerBank && !s.pads[(size_t) e.pad].locked; }), s.events.end());
     });
     return n;
 }
@@ -718,7 +771,8 @@ int HPSamplerProcessor::clearBank(int bank)
 void HPSamplerProcessor::pastePad(int pad)
 {
     if (!hasClipboard || !clipboard.assigned) return;
-    project.edit("Paste " + padLabel(pad), [&](ProjectState& s) { s.pads[(size_t) pad] = clipboard; });
+    if (project.state().pads[(size_t) pad].locked) { setStatus(padLabel(pad) + " is locked - unlock it to paste"); return; }
+    project.edit("Paste " + padLabel(pad), [&](ProjectState& s) { s.pads[(size_t) pad] = clipboard; s.pads[(size_t) pad].locked = false; });
 }
 
 void HPSamplerProcessor::triggerPad(int pad, float velocity, int pointer)
@@ -1116,7 +1170,7 @@ juce::File HPSamplerProcessor::writeStemMidiDragFile(int slot, bool originalKey,
     if (!sure) bpm = d->analysis.bpm > 20.0 ? d->analysis.bpm : 120.0;
     const double origin = sure || d->analysis.bpm > 20.0 ? effectiveSourceOrigin(s, d.get()) : 0.0;
     const auto srcKey = effectiveSourceKey(s, d.get());
-    const int shift = originalKey ? 0 : keyTransposeSemitones(srcKey, st.settings.key);
+    const int shift = originalKey ? 0 : keyTransposeSemitones(srcKey, st.settings.key) + juce::jlimit(-24, 24, st.settings.pitch); // + master PITCH
     StemMidi midi;
     if (!sure) error = "SRC BPM is not sure: check the MIDI's grid (fix the BPM for an exact one)"; // a warning, the file is written
     const double fileBpm = st.settings.bpm > 20.0 ? st.settings.bpm : bpm; // the project tempo, like MAIN
@@ -1131,6 +1185,7 @@ juce::File HPSamplerProcessor::writeStemMidiDragFile(int slot, bool originalKey,
     juce::String name = "HPSAMPLER SRC " + juce::String(slot + 1) + " " + midi.stems.joinIntoString(" ");
     name << " " << juce::String(fileBpm, std::abs(fileBpm - std::round(fileBpm)) < 0.05 ? 0 : 1) << " BPM";
     if (key.known()) name << " " << key.label();
+    if (!originalKey && st.settings.pitch != 0) name << " " << (st.settings.pitch > 0 ? "+" : "") << st.settings.pitch << "st";
     name << " " << juce::Time::getCurrentTime().formatted("%y%m%d-%H%M%S");
     const auto f = dir.getNonexistentChildFile(juce::File::createLegalFileName(name), ".mid", false);
     juce::FileOutputStream os(f);

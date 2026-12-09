@@ -44,6 +44,7 @@ struct UiState
     bool loopAudition = false;
     LengthMode chopLength = LengthMode::Found;
     bool cutThrough = true;             // pads that play to the end of the sample cut each other
+    bool autoMapPads = false;           // AUTO: every FIND / CHOP puts its chops straight on the bank's pads (locked pads stay)
     bool hearFitted = false;            // listen to sources at the project tempo / key
     bool showGrid = true;
     std::vector<juce::String> selectedEvents;
@@ -106,6 +107,10 @@ public:
     void assignToPad(int pad, int slot, int64_t start, int64_t end, const juce::String& name = {});
     int  assignToNextEmptyPad(int slot, int64_t start, int64_t end);
     int  mapCandidatesToEmptyPads(int slot, const std::vector<ChopCandidate>& c, int fromPad, bool replace = false);
+    // AUTO -> PADS: the chops go on the pads of `bank` in order, replacing them; locked pads are skipped and kept.
+    // Unlocked pads of the bank left over that hold this source are cleared (the previous auto round). Returns pads filled.
+    int  autoMapCandidates(int slot, const std::vector<ChopCandidate>& c, int bank, int& skippedLocked);
+    void toggleLock(int pad);
     // What PAD EDIT changes: the selected pad, or all assigned pads of ui.editBank. The last change wins, per parameter.
     std::vector<int> editTargets() const;
     int editRefPad() const;             // the pad whose values are shown
