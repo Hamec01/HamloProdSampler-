@@ -79,6 +79,8 @@ public:
     void load(int slot, std::shared_ptr<const SourceData> data, const juce::File& cacheDir);
     void cancel(int slot);
     void forget(int slot);                // source replaced / cleared
+    // Reuse immutable stem audio / notes under the copy's own source ID, without a job or disk read.
+    bool copyReady(int from, int to, const juce::String& sourceId);
 
     State state(int slot) const;
     float progress(int slot) const;       // 0..1 while separating

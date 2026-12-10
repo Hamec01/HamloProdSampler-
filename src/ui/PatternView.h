@@ -159,6 +159,7 @@ private:
     void mouseDrag(const juce::MouseEvent&) override; // RESULT: drag the wave into the DAW
     void exportWav();
     void exportMidi();
+    void showMidiMenu();
     void showHelp();
 
     LaneCanvas lanes { *this };
@@ -174,10 +175,19 @@ private:
     {
         using juce::TextButton::TextButton;
         std::function<juce::File()> makeFile;
+        std::function<void()> onPopup;
         bool dragged = false;
-        void mouseDown(const juce::MouseEvent& e) override { dragged = false; juce::TextButton::mouseDown(e); }
+        bool popupClick = false;
+        void mouseDown(const juce::MouseEvent& e) override
+        {
+            dragged = false;
+            popupClick = e.mods.isPopupMenu() && onPopup != nullptr;
+            if (popupClick) { onPopup(); return; }
+            juce::TextButton::mouseDown(e);
+        }
         void mouseDrag(const juce::MouseEvent& e) override
         {
+            if (popupClick) return;
             if (dragged) return;
             if (e.getDistanceFromDragStart() < 6) { juce::TextButton::mouseDrag(e); return; }
             dragged = true;
@@ -186,6 +196,7 @@ private:
         }
         void mouseUp(const juce::MouseEvent& e) override
         {
+            if (popupClick) return;
             if (dragged) { setState(juce::Button::buttonNormal); return; } // a drag is not a click
             juce::TextButton::mouseUp(e);
         }

@@ -53,6 +53,7 @@ add_library(HPSAMPLER_Core STATIC
     src/analysis/SourceAnalysis.cpp
     src/analysis/ChopEngine.cpp
     src/render/PadRenderer.cpp
+    src/render/PatternMidi.cpp
     src/audio/Engine.cpp
     src/bridge/BridgeAdapter.cpp
     src/stems/Stems.cpp
@@ -121,6 +122,7 @@ add_executable(HPSAMPLER_Tests tests/Tests.cpp)
 target_link_libraries(HPSAMPLER_Tests PRIVATE HPSAMPLER_Core)
 target_compile_definitions(HPSAMPLER_Tests PRIVATE JUCE_STANDALONE_APPLICATION=1)
 add_test(NAME HPSAMPLER_Tests COMMAND HPSAMPLER_Tests)
+add_test(NAME HPSAMPLER_PatternMidi COMMAND HPSAMPLER_Tests --pattern-midi-only)
 
 # Audio-thread cost per block at small buffers (not a test: prints timings)
 add_executable(HPSAMPLER_EngineBench tests/EngineBench.cpp)
@@ -138,6 +140,13 @@ add_executable(HPSAMPLER_AppCheck tools/AppCheck.cpp)
 target_link_libraries(HPSAMPLER_AppCheck PRIVATE HPSAMPLER HPSAMPLER_Core juce::juce_audio_utils)
 target_compile_definitions(HPSAMPLER_AppCheck PRIVATE JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1)
 target_include_directories(HPSAMPLER_AppCheck PRIVATE src)
+
+# Copy a source and its ready stems between slots, including independent mixes and DAW restore.
+add_executable(HPSAMPLER_SourceCopyCheck tools/SourceCopyCheck.cpp)
+target_link_libraries(HPSAMPLER_SourceCopyCheck PRIVATE HPSAMPLER HPSAMPLER_Core juce::juce_audio_utils)
+target_compile_definitions(HPSAMPLER_SourceCopyCheck PRIVATE JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+target_include_directories(HPSAMPLER_SourceCopyCheck PRIVATE src)
+add_test(NAME HPSAMPLER_SourceCopyCheck COMMAND HPSAMPLER_SourceCopyCheck)
 
 # Loads the built VST3 like a host (diagnostics, not shipped)
 add_executable(HPSAMPLER_HostCheck tools/HostCheck.cpp)

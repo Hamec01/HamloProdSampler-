@@ -15,7 +15,7 @@ class NavButton : public juce::Component, public juce::FileDragAndDropTarget, pu
 public:
     NavButton(HPSamplerProcessor& p, int s) : proc(p), slot(s) {}
     void paint(juce::Graphics&) override;
-    void mouseDown(const juce::MouseEvent&) override { if (onClick) onClick(); }
+    void mouseDown(const juce::MouseEvent&) override;
     bool isInterestedInFileDrag(const juce::StringArray&) override { return slot >= 0; }
     void fileDragEnter(const juce::StringArray&, int, int) override { hover = true; repaint(); }
     void fileDragExit(const juce::StringArray&) override { hover = false; repaint(); }

@@ -12,6 +12,32 @@
 
 namespace hps
 {
+void NavButton::mouseDown(const juce::MouseEvent& e)
+{
+    if (!e.mods.isPopupMenu()) { if (onClick) onClick(); return; }
+    if (slot < 0) return;
+    const auto& src = proc.project.state().sources[(size_t) slot];
+    juce::PopupMenu menu, targets;
+    menu.addSectionHeader("SRC " + juce::String(slot + 1) + (src.empty() ? juce::String() : ": " + src.name));
+    if (proc.isSourceLoading(slot)) menu.addSectionHeader("Wait for source analysis to finish");
+    else if (proc.stems.state(slot) == StemSeparator::State::Separating || proc.stems.state(slot) == StemSeparator::State::Loading)
+        menu.addSectionHeader("Wait for stems to finish");
+    for (int to = 0; to < kNumSources; ++to)
+    {
+        if (to == slot) continue;
+        const bool occupied = !proc.project.state().sources[(size_t) to].empty() || proc.isSourceLoading(to);
+        targets.addItem(to + 1, "SRC " + juce::String(to + 1) + (occupied ? " (occupied)" : " (empty)"), proc.canCopySource(slot, to));
+    }
+    menu.addSubMenu("Copy to", targets, !src.empty());
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+        [safe = juce::Component::SafePointer<NavButton>(this), sourceId = src.id](int result)
+        {
+            if (safe == nullptr || result <= 0) return;
+            if (safe->proc.project.state().sources[(size_t) safe->slot].id == sourceId)
+                safe->proc.copySource(safe->slot, result - 1);
+        });
+}
+
 void NavButton::paint(juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat().reduced(2.0f);
@@ -64,7 +90,7 @@ HPSamplerEditor::HPSamplerEditor(HPSamplerProcessor& p) : juce::AudioProcessorEd
     for (int i = 0; i < kNumSources; ++i)
     {
         auto* b = srcBtns.add(new NavButton(proc, i));
-        b->setTooltip("Show source " + juce::String(i + 1) + " (drop a file here to load it). Click again to go back to MAIN.");
+        b->setTooltip("Show source " + juce::String(i + 1) + " (drop a file here to load it). Click again to go back to MAIN. Right-click: Copy to an empty SRC, including ready stems.");
         b->onClick = [this, i] { showView(proc.ui.view == i ? -1 : i); };
         addAndMakeVisible(b);
     }

@@ -13,6 +13,7 @@
 #include "hpbridge/BridgeSession.h"
 #include "hpbridge/BridgeValidator.h"
 #include "render/PadRenderer.h"
+#include "render/PatternMidi.h"
 #include "stems/Stems.h"
 
 using namespace hps;
@@ -947,9 +948,162 @@ void testStemMidi()
           && notesOf(m.file, 0)[0].first == 4 * kPPQ - kPPQ / 2, "stem MIDI: pickup -> one bar earlier, beat 1 stays on a bar");
 }
 
+void testPatternMidi()
+{
+    Project project;
+    auto data = std::make_shared<SourceData>();
+    data->id = "melody"; data->sampleRate = 48000; data->numFrames = 96000;
+    auto audio = std::make_shared<juce::AudioBuffer<float>>(2, 96000);
+    audio->clear(); data->audio = audio;
+    data->analysis.ready = true; data->analysis.bpm = 120; data->analysis.bpmConfidence = 1;
+    auto notes = std::make_shared<SourceNotes>();
+    notes->inst = { { 0, 0.5, 60, 1 }, { 0.5, 1, 62, 1 }, { 1, 1.5, 64, 1 }, { 1.5, 2, 65, 1 } };
+    notes->bassLine = { { 0, 2, 40, 1 } };
+    notes->vox = { { 0.25, 0.75, 72, 1 } };
+    data->notes = notes;
+    project.setSourceData(data);
+    project.edit("Arrange", [](ProjectState& st)
+    {
+        st.settings.bpm = 120; st.settings.patternBars = 2; st.settings.sync = SyncMode::Off;
+        st.sources[0].id = "melody"; st.sources[0].stemMute[kStemBass] = st.sources[0].stemMute[kStemVox] = true;
+        st.sources[0].bpmOverride = 120;
+        st.pads[0].assigned = st.pads[1].assigned = true;
+        st.pads[0].start = 48000; st.pads[0].end = 96000;
+        st.pads[1].start = 0; st.pads[1].end = 48000;
+        st.events = { { "a", 0, 0, -1, 240, 1 }, { "b", 1, 1920, -1, 240, 1 } };
+    });
+    const auto base = project.state();
+    struct MidiNote { int pitch; int64_t on, off; int velocity; };
+    const auto midiNotes = [](const juce::MidiFile& file)
+    {
+        std::vector<MidiNote> result;
+        for (int t = 0; t < file.getNumTracks(); ++t)
+            for (const auto* e : *file.getTrack(t))
+                if (e->message.isNoteOn() && e->noteOffObject != nullptr)
+                    result.push_back({ e->message.getNoteNumber(), (int64_t) std::llround(e->message.getTimeStamp()),
+                                       (int64_t) std::llround(e->noteOffObject->message.getTimeStamp()), e->message.getVelocity() });
+        std::stable_sort(result.begin(), result.end(), [](const MidiNote& a, const MidiNote& b) { return a.on < b.on; });
+        return result;
+    };
+    StemMidi midi;
+    juce::String error;
+    const auto render = [&] { const bool ok = patternMelodyToMidi(project, midi, error); CHECK(ok, error.toStdString()); return midiNotes(midi.file); };
+    const auto reset = [&] { project.replaceState(base, true); };
+    auto result = render();
+    CHECK(result.size() == 4 && result[0].pitch == 64 && result[1].pitch == 65 && result[2].pitch == 60 && result[3].pitch == 62,
+          "MAIN melody: actual pitches follow the rearranged chunks, not pad numbers or original source order");
+    CHECK(result.size() == 4 && result[0].on == 0 && result[0].off == 960 && result[2].on == 1920 && result[3].off == 3840,
+          "MAIN melody: chunk-relative timing placed at each MAIN event; OneShot ignores trigger length");
+    CHECK(midi.file.getTimeFormat() == kPPQ && midi.file.getLastTimestamp() == 7680 && midi.stems.joinIntoString(" ") == "INST",
+          "MAIN melody: correct PPQ, only audible stems, full pattern length including final rests");
+    juce::MemoryOutputStream bytes;
+    CHECK(midi.file.writeTo(bytes), "MAIN melody: MIDI serialises");
+    juce::MemoryInputStream input(bytes.getData(), bytes.getDataSize(), false);
+    juce::MidiFile readBack;
+    CHECK(readBack.readFrom(input) && midiNotes(readBack).size() == 4 && readBack.getLastTimestamp() == 7680,
+          "MAIN melody: standard MIDI round trip preserves pitches and eight-beat loop");
+
+    project.mutate([](ProjectState& st) { st.pads[0].s.reverse = true; });
+    result = render();
+    CHECK(result.size() == 4 && result[0].pitch == 65 && result[1].pitch == 64, "MAIN melody: reversed pad reverses its musical notes");
+    reset(); project.mutate([](ProjectState& st) { st.pads[0].s.speed = 2; st.pads[0].s.pitch = 12; st.settings.pitch = -2; });
+    result = render();
+    CHECK(result.size() == 4 && result[0].pitch == 74 && result[0].off == 480 && result[1].on == 480 && result[1].off == 960,
+          "MAIN melody: pad speed, pad pitch and master pitch");
+    reset(); project.mutate([](ProjectState& st)
+    { st.settings.sync = SyncMode::Repitch; st.pads[0].s.speed = 2; });
+    result = render();
+    CHECK(result.size() == 4 && result[0].pitch == 76 && result[1].on == 480, "MAIN melody: repitch changes both pitch and duration");
+    reset(); project.mutate([](ProjectState& st)
+    {
+        st.settings.sync = SyncMode::Stretch; st.settings.bpm = 60; st.settings.key = { 2, 0 };
+        st.sources[0].keyOverrideRoot = 0; st.sources[0].keyOverrideMode = 0;
+    });
+    result = render();
+    CHECK(result.size() == 4 && result[0].pitch == 66 && result[0].off == 960, "MAIN melody: stretch keeps source beats and follows the project key");
+    reset(); project.mutate([](ProjectState& st) { st.events.resize(1); st.pads[0].s.playMode = (int) PlayMode::Gate; });
+    result = render();
+    CHECK(result.size() == 1 && result[0].pitch == 64 && result[0].off == 240, "MAIN melody: GATE clips held notes and excludes later notes");
+    reset(); project.mutate([](ProjectState& st)
+    { st.pads[0].s.chokeGroup = st.pads[1].s.chokeGroup = 1; st.events[1].tick = 480; });
+    result = render();
+    CHECK(result.size() == 3 && result[0].off == 480 && result[1].on == 480 && result[1].pitch == 60,
+          "MAIN melody: another pad in the cut group ends the first chunk");
+    reset(); project.mutate([](ProjectState& st)
+    { st.settings.mono = MonoMode::PerSource; st.events[1].tick = 480; });
+    result = render();
+    CHECK(result.size() == 3 && result[0].off == 480, "MAIN melody: per-source mono clips the old pad");
+    reset(); project.mutate([](ProjectState& st)
+    {
+        st.pads[0].s.playMode = (int) PlayMode::Toggle; st.pads[0].s.loop = true;
+        st.events[1].pad = 0; st.events[1].tick = 4000;
+    });
+    result = render();
+    CHECK(result.size() == 5 && result.back().on == 3840 && result.back().off == 4000,
+          "MAIN melody: looped toggle repeats notes until its stop trigger");
+    reset(); project.mutate([](ProjectState& st)
+    {
+        st.events.resize(1); st.events[0].length = 3000;
+        st.pads[0].s.playMode = (int) PlayMode::Gate; st.pads[0].s.loop = true;
+    });
+    result = render();
+    CHECK(result.size() == 4 && result.back().on == 2880 && result.back().off == 3000, "MAIN melody: a gated loop repeats only while held");
+    reset(); project.mutate([](ProjectState& st) { st.events.resize(1); st.pads[0].s.loop = true; });
+    CHECK(render().size() == 2, "MAIN melody: OneShot + loop still plays once");
+    reset(); project.mutate([](ProjectState& st) { st.events[1].pad = 0; st.events[1].tick = 480; });
+    result = render();
+    CHECK(result.size() == 3 && result[0].off == 480 && result[1].on == 480, "MAIN melody: retrigger ends the previous voice");
+    project.mutate([](ProjectState& st) { st.pads[0].s.repeat = RepeatMode::Layer; });
+    result = render();
+    CHECK(result.size() == 2 && result[0].on == 0 && result[0].off == 1440 && result[1].on == 960 && result[1].off == 2400,
+          "MAIN melody: overlapping copies of the same pitch merge without premature MIDI note-offs");
+    reset(); project.mutate([](ProjectState& st)
+    { st.events.resize(1); st.events[0].tick = 240; st.events[0].velocity = 0.5f; st.settings.swing = 0.6f; });
+    result = render();
+    CHECK(result.size() == 2 && result[0].on == 336 && result[0].velocity == 64, "MAIN melody: swing and played velocity");
+    reset(); project.mutate([](ProjectState& st) { st.events.resize(1); st.events[0].tick = 7200; });
+    result = render();
+    CHECK(result.size() == 1 && result[0].on == 7200 && result[0].off == 7680, "MAIN melody: no notes spill past the pattern end");
+    reset(); project.mutate([](ProjectState& st) { st.sources[0].stemMute.fill(false); });
+    result = render();
+    CHECK(midi.stems.joinIntoString(" ") == "BASS VOX INST" && midi.file.getNumTracks() == 4,
+          "MAIN melody: bass, voice and instrumental have separate named tracks plus tempo");
+    reset(); project.mutate([](ProjectState& st) { st.events[0].muted = true; });
+    result = render();
+    CHECK(result.size() == 2 && result[0].on == 1920 && result[0].pitch == 60, "MAIN melody: muted events omitted");
+    reset(); project.mutate([](ProjectState& st) { st.sources[0].stemMute.fill(true); });
+    CHECK(!patternMelodyToMidi(project, midi, error) && error.isNotEmpty(), "MAIN melody: silent stems do not produce pad-trigger fallback");
+    project.mutate([](ProjectState& st) { st.sources[0].stemsOn = false; });
+    render();
+    CHECK(midi.stems.size() == 3, "MAIN melody: A/B original restores every audible stem");
+    reset();
+    auto chordData = std::make_shared<SourceData>(*data);
+    auto chordNotes = std::make_shared<SourceNotes>(*notes);
+    chordNotes->inst.push_back({ 1, 1.5, 67, 1 }); chordData->notes = chordNotes;
+    project.setSourceData(chordData);
+    result = render();
+    CHECK(result.size() == 5 && result[0].on == 0 && result[1].on == 0 && result[0].pitch != result[1].pitch,
+          "MAIN melody: instrumental chords remain polyphonic");
+    project.setSourceData(data);
+    project.mutate([](ProjectState& st) { st.pads[0].s.fine = 60; });
+    result = render();
+    CHECK(result.size() == 4 && result[0].pitch == 65, "MAIN melody: fine pitch rounds to the nearest MIDI semitone");
+    reset(); project.mutate([](ProjectState& st) { st.sources[0].gainDb = -60; });
+    CHECK(!patternMelodyToMidi(project, midi, error), "MAIN melody: an inaudible source lane exports no notes");
+    reset();
+    auto noNotes = std::make_shared<SourceData>(*data); noNotes->notes = nullptr; project.setSourceData(noNotes);
+    CHECK(!patternMelodyToMidi(project, midi, error) && error.contains("split into stems"), "MAIN melody: missing transcription gives an actionable error");
+}
+
 int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
+    if (argc > 1 && juce::String(argv[1]) == "--pattern-midi-only")
+    {
+        testPatternMidi();
+        std::cout << checks - failures << "/" << checks << " MAIN melody MIDI checks passed\n";
+        return failures ? 1 : 0;
+    }
     if (argc > 1 && juce::String(argv[1]) == "--e2e-hpdg") // live check against a running HPDG (separate process)
     {
         using namespace hpbridge;
@@ -1083,6 +1237,7 @@ int main(int argc, char** argv)
     testLiveBridge();
     testSharedBridgeFilesInSync();
     testStemMidi();
+    testPatternMidi();
     std::cout << (checks - failures) << "/" << checks << " checks passed\n";
     return failures == 0 ? 0 : 1;
 }

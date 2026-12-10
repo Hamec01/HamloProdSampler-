@@ -58,6 +58,7 @@ struct UiState
     double mainVZoom = 1.0;
     int mainScrollY = 0;
     bool showGuide = true;
+    bool mainMidiMelody = true;         // MAIN MIDI exports the arranged musical notes; menu also offers pad triggers
     int64_t mainCursorTick = 0;         // MAIN's marker (last click in the ruler / notes): PLAY starts here
     enum class AutoPlay { Off, Whole, Edge };
     AutoPlay autoPlay = AutoPlay::Whole; // SRC: what plays after the selection changed (Edge: 2 s at the moved edge)
@@ -100,6 +101,8 @@ public:
 
     void loadSource(int slot, const juce::File& file);
     void clearSource(int slot);
+    bool canCopySource(int from, int to) const;
+    bool copySource(int from, int to); // an independent slot; reuses decoded audio, analysis and ready stems
     bool isSourceLoading(int slot) const { return loading[(size_t) slot]; }
     SourceGrid gridForSource(int slot) const;
 
@@ -156,6 +159,8 @@ public:
     // export
     bool exportWav(const juce::File& f, juce::String& error, double tailSeconds = 2.0, int onlySource = -1); // onlySource: one MAIN lane
     bool exportMidi(const juce::File& f, juce::String& error);
+    bool exportMelodyMidi(const juce::File& f, juce::String& error);
+    juce::File writeMelodyMidiDragFile(juce::String& error);
     // A file to drop into the DAW. It stays on disk (Documents/HamloProd/HPSAMPLER/Drag): the DAW project refers to it.
     juce::File writeDragFile(bool midi, juce::String& error, int onlySource = -1);
     // one pad as heard (project tempo / key, pad gain + pan, fades): the WAV a pad dragged into the DAW drops

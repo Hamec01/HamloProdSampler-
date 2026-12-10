@@ -2,6 +2,7 @@
 
 #include "app/PluginEditor.h"
 #include "core/Serialization.h"
+#include "render/PatternMidi.h"
 #include "hpbridge/BridgeValidator.h"
 #include "hpbridge/FileSnapshotTransport.h"
 #include "hpbridge/HamloLinkReader.h"
@@ -372,6 +373,49 @@ void HPSamplerProcessor::loadSource(int slot, const juce::File& file)
     restoredSlot[(size_t) slot] = false;
     setStatus("SRC " + juce::String(slot + 1) + ": loading " + file.getFileName() + "...");
     loader.load(slot, file, id);
+}
+
+bool HPSamplerProcessor::canCopySource(int from, int to) const
+{
+    if (from < 0 || from >= kNumSources || to < 0 || to >= kNumSources || from == to) return false;
+    const auto& src = project.state().sources[(size_t) from];
+    const auto raw = loaderData[(size_t) from];
+    const auto heard = project.sourceDataForSlot(from);
+    const auto stemState = stems.state(from);
+    return !src.empty() && raw != nullptr && raw->id == src.id && raw->audio != nullptr
+        && heard != nullptr && heard->audio != nullptr
+        && !loading[(size_t) from] && !loading[(size_t) to] && project.state().sources[(size_t) to].empty()
+        && stemState != StemSeparator::State::Separating && stemState != StemSeparator::State::Loading;
+}
+
+bool HPSamplerProcessor::copySource(int from, int to)
+{
+    // Recheck at selection time: a menu may stay open while a file is dropped / loaded into its target.
+    if (!canCopySource(from, to)) return false;
+    auto src = project.state().sources[(size_t) from];
+    src.id = newId(); // Project's audio store is keyed by ID: sharing it would couple the two stem mixes.
+    src.colour = project.state().sources[(size_t) to].colour;
+    auto raw = std::make_shared<SourceData>(*loaderData[(size_t) from]);
+    raw->id = src.id;
+    auto heard = std::make_shared<SourceData>(*project.sourceDataForSlot(from));
+    heard->id = src.id;
+
+    stems.forget(to);
+    loaderData[(size_t) to] = originalData[(size_t) to] = std::move(raw);
+    stemMixApplied[(size_t) to] = 0;
+    restoredSlot[(size_t) to] = true; // copying never changes the project anchor / tempo / key
+    ui.src[(size_t) to] = ui.src[(size_t) from];
+    stems.copyReady(from, to, src.id);
+    refreshOriginal(to);
+    project.setSourceData(std::move(heard));
+    project.edit("Copy SRC " + juce::String(from + 1) + " to SRC " + juce::String(to + 1), [to, src](ProjectState& s)
+    {
+        s.sources[(size_t) to] = src;
+    });
+    if (stems.state(to) != StemSeparator::State::Ready && stemsCached(to)) loadCachedStems(to);
+    setStatus("SRC " + juce::String(from + 1) + " copied to SRC " + juce::String(to + 1)
+              + ". Stem levels and mutes are independent; ready stems are reused.");
+    return true;
 }
 
 void HPSamplerProcessor::clearSource(int slot)
@@ -1120,6 +1164,28 @@ bool HPSamplerProcessor::exportWav(const juce::File& f, juce::String& error, dou
     stream.release();
     w->writeFromAudioSampleBuffer(out, 0, out.getNumSamples());
     return true;
+}
+
+bool HPSamplerProcessor::exportMelodyMidi(const juce::File& f, juce::String& error)
+{
+    StemMidi midi;
+    if (!patternMelodyToMidi(project, midi, error)) return false;
+    f.deleteFile();
+    juce::FileOutputStream stream(f);
+    if (!stream.openedOk() || !midi.file.writeTo(stream)) { error = "Cannot write " + f.getFullPathName(); return false; }
+    return true;
+}
+
+juce::File HPSamplerProcessor::writeMelodyMidiDragFile(juce::String& error)
+{
+    const auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("HamloProd/HPSAMPLER/Drag");
+    if (!dir.createDirectory()) { error = "Cannot create " + dir.getFullPathName(); return {}; }
+    const auto& st = project.state();
+    juce::String name = "HPSAMPLER MAIN Melody " + juce::String(st.settings.bpm, 1) + " BPM";
+    if (st.settings.key.known()) name << " " << st.settings.key.shifted(st.settings.pitch).label();
+    name << " " << juce::Time::getCurrentTime().formatted("%y%m%d-%H%M%S");
+    const auto file = dir.getNonexistentChildFile(juce::File::createLegalFileName(name), ".mid", false);
+    return exportMelodyMidi(file, error) ? file : juce::File();
 }
 
 bool HPSamplerProcessor::exportMidi(const juce::File& f, juce::String& error)

@@ -459,6 +459,21 @@ void StemSeparator::forget(int slot)
     ids[(size_t) slot] = {};
 }
 
+bool StemSeparator::copyReady(int from, int to, const juce::String& sourceId)
+{
+    if (from < 0 || from >= kNumSources || to < 0 || to >= kNumSources || from == to || sourceId.isEmpty()) return false;
+    const auto set = ready[(size_t) from];
+    if (states[(size_t) from] != State::Ready || set == nullptr) return false;
+    auto copy = std::make_shared<StemSet>(*set);
+    copy->sourceId = sourceId;
+    forget(to);
+    ready[(size_t) to] = std::move(copy);
+    ids[(size_t) to] = sourceId;
+    states[(size_t) to] = State::Ready;
+    if (onChanged) onChanged(to);
+    return true;
+}
+
 StemSeparator::State StemSeparator::state(int slot) const { return states[(size_t) slot]; }
 float StemSeparator::progress(int slot) const { auto& j = jobs[(size_t) slot]; return j ? j->progress.load() : 0.0f; }
 juce::String StemSeparator::error(int slot) const { return errors[(size_t) slot]; }

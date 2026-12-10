@@ -1470,10 +1470,10 @@ PatternView::PatternView(HPSamplerProcessor& p) : proc(p)
     };
     wavBtn.onClick = [this] { exportWav(); };
     midiBtn.onClick = [this] { exportMidi(); };
+    midiBtn.onPopup = [this] { showMidiMenu(); };
     wavBtn.makeFile = [this] { return dragFile(false); };
     midiBtn.makeFile = [this] { return dragFile(true); };
     wavBtn.setTooltip("Drag into the DAW: MAIN as a WAV loop. Click = save as.");
-    midiBtn.setTooltip("Drag into the DAW: the pad notes as MIDI (bank A = ch 1 ... D = ch 4, C3 = pad 01). Click = save as.");
     startTimerHz(30);
     refresh();
 }
@@ -1753,6 +1753,10 @@ bool PatternView::keyPressed(const juce::KeyPress& k)
 void PatternView::refresh()
 {
     const auto& st = proc.project.state();
+    midiBtn.setButtonText(proc.ui.mainMidiMelody ? "MELODY MIDI" : "PAD MIDI");
+    midiBtn.setTooltip(proc.ui.mainMidiMelody
+        ? "Drag MAIN's melody into an instrument: recognised BASS / VOX / INST notes in your arranged pad order, tempo and pitch. Split SRC stems first. Click = save as. Right-click = MIDI mode."
+        : "Drag the pad triggers to replay HPSAMPLER (one note per pad, bank = channel). Click = save as. Right-click = melody notes instead.");
     barsBox.setSelectedId(st.settings.patternBars, juce::dontSendNotification);
     patternTab.setToggleState(proc.ui.mainTab == 0, juce::dontSendNotification);
     resultTab.setToggleState(proc.ui.mainTab == 1, juce::dontSendNotification);
@@ -1869,7 +1873,7 @@ void PatternView::resized()
     helpBtn.setBounds(top.removeFromLeft(64).reduced(2));
     barsBox.setBounds(top.removeFromLeft(90).reduced(2));
     guideBtn.setBounds(top.removeFromLeft(98).reduced(2));
-    midiBtn.setBounds(top.removeFromRight(96).reduced(2));
+    midiBtn.setBounds(top.removeFromRight(110).reduced(2));
     wavBtn.setBounds(top.removeFromRight(94).reduced(2));
     clearBtn.setBounds(top.removeFromRight(60).reduced(2));
     quantBtn.setBounds(top.removeFromRight(110).reduced(2));
@@ -1919,7 +1923,7 @@ void PatternView::exportLaneWav(int src)
 juce::File PatternView::dragFile(bool midi)
 {
     juce::String err;
-    const auto f = proc.writeDragFile(midi, err);
+    const auto f = midi && proc.ui.mainMidiMelody ? proc.writeMelodyMidiDragFile(err) : proc.writeDragFile(midi, err);
     proc.setStatus(f == juce::File() ? err : "Drop it into the DAW: " + f.getFileName());
     return f;
 }
@@ -1951,16 +1955,34 @@ void PatternView::exportWav()
     });
 }
 
+void PatternView::showMidiMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader("Export MAIN as MIDI");
+    menu.addItem(1, "Melody notes (BASS / VOX / INST) - play any instrument", true, proc.ui.mainMidiMelody);
+    menu.addItem(2, "Pad triggers - replay HPSAMPLER", true, !proc.ui.mainMidiMelody);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&midiBtn),
+        [safe = juce::Component::SafePointer<PatternView>(this)](int result)
+        {
+            if (safe == nullptr || result < 1 || result > 2) return;
+            safe->proc.ui.mainMidiMelody = result == 1;
+            safe->refresh();
+        });
+}
+
 void PatternView::exportMidi()
 {
-    chooser = std::make_unique<juce::FileChooser>("Export pad triggers as MIDI", juce::File::getSpecialLocation(juce::File::userMusicDirectory).getChildFile("HPSAMPLER_pattern.mid"), "*.mid");
-    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting, [this](const juce::FileChooser& fc)
+    const bool melody = proc.ui.mainMidiMelody;
+    chooser = std::make_unique<juce::FileChooser>(melody ? "Export MAIN melody as MIDI" : "Export pad triggers as MIDI",
+        juce::File::getSpecialLocation(juce::File::userMusicDirectory).getChildFile(melody ? "HPSAMPLER_melody.mid" : "HPSAMPLER_pattern.mid"), "*.mid");
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting, [this, melody](const juce::FileChooser& fc)
     {
         auto f = fc.getResult();
         if (f == juce::File()) return;
         if (!f.hasFileExtension("mid")) f = f.withFileExtension("mid");
         juce::String err;
-        proc.setStatus(proc.exportMidi(f, err) ? "Exported " + f.getFullPathName() : "Export failed: " + err);
+        const bool ok = melody ? proc.exportMelodyMidi(f, err) : proc.exportMidi(f, err);
+        proc.setStatus(ok ? "Exported " + f.getFullPathName() : "Export failed: " + err);
     });
 }
 } // namespace hps

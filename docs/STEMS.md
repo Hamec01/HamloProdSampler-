@@ -15,6 +15,16 @@ or Serato Stems do. Pads, the fitted preview and the waveform all use the rebala
 Levels are part of the project (saved with the DAW project, undo / redo). The stems themselves are not:
 they live in a disk cache and come back on their own when a project with a stem mix is opened.
 
+## Copy a song to another SRC
+
+Right-click a **SRC 1–4** tab and choose **Copy to → SRC n**. Occupied slots are greyed out.
+The copy keeps the song, analysis, tempo/key overrides and current stem mix, with its own source ID
+and the destination's colour. Ready stem audio and notes are shared immediately: no second split,
+decoding or transcription. Levels, mutes and A/B remain independent on each SRC. For example,
+solo BASS on SRC 1, then copy to SRC 2 and solo VOX there. Pads and MAIN notes are not duplicated.
+Copy is one undoable edit. Wait for source analysis or an active stem operation to finish first.
+If the stems are only on disk, the copy loads the existing cache without running separation.
+
 ## How it works
 
 * The split is **optional and heavy**, so it never starts by itself. The first click shows a warning with
@@ -76,6 +86,19 @@ MIDI is active once the source has stem notes.
   the pads. Unsure SRC BPM:
   the detected "?" tempo is used and the status line says so; no tempo at all: 120 BPM from the file start.
 * Code: `stemNotesToMidi` (`src/stems/Stems.cpp`), `HPSamplerProcessor::writeStemMidiDragFile`, tests `testStemMidi`.
+
+## MAIN melody MIDI
+
+MAIN's **MELODY MIDI** exports the musical notes in the arranged pattern. It reuses the stem transcription,
+projects each pad's source notes into its MAIN position, and applies the pad's chunk, time ratio, reverse,
+transpose, GATE/toggle/loop, retrigger, layer limit, cut group and mono policy. Muted events and stems are omitted.
+BASS / VOX / INST have separate named tracks; a single part is a type-0 MIDI. DRUMS has no melodic notes.
+The file includes project tempo and the full pattern length. Overlapping copies of the same pitch on one part
+are merged to avoid early MIDI note-offs. GATE and cuts end notes at the musical cut, without audio release tails.
+Recognition can miss or misidentify notes; MIDI carries nearest-semitone pitches and velocities, not audio effects.
+All audible sources need stem transcription; missing data reports which SRC to split, without exporting pad triggers.
+Right-click the button to choose the previous **PAD MIDI** mode (pad triggers for replay through HPSAMPLER).
+Code: `render/PatternMidi.cpp`; checks: `HPSAMPLER_Tests --pattern-midi-only`.
 
 ## Installing the engine
 
