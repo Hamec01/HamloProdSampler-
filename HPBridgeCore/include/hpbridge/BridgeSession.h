@@ -34,7 +34,7 @@ namespace hpbridge
 enum class PeerType : std::uint32_t { None = 0, Hpdg = 1, Sampler = 2 };
 
 constexpr std::uint16_t kSlotVersionMajor = 1;
-constexpr std::uint16_t kSlotVersionMinor = 0;
+constexpr std::uint16_t kSlotVersionMinor = 1; // mapped-reader cleanup; layout and 1.0 compatibility unchanged
 constexpr std::size_t kSlotPayloadBytes = 480 * 1024;
 constexpr juce::int64 kBridgeHeartbeatMs = 500;
 constexpr juce::int64 kBridgeAliveMs = 3000;      // no heartbeat for this long = Stale

@@ -33,7 +33,7 @@ assert a chord root. Treat projection confidence as a conservative influence sco
 `%LOCALAPPDATA%\HamloProd\Bridge\<hpdg|hpsampler>-<id16>.slot`, one memory-mapped file per instance (same mechanism as
 HPDG Link). Local OS user only, no sockets, works across host processes, independent of the plug-in window.
 
-Slot = `SlotHeader` (magic `HPBRIDGE`, version 1.0, seqlock counter, heartbeat, instance id, type, name, bpm,
+Slot = `SlotHeader` (magic `HPBRIDGE`, version 1.1, seqlock counter, heartbeat, instance id, type, name, bpm,
 `pairTarget`, `payloadRevision`, `ackRevision`, schema, payload size) + 480 KB UTF-8 JSON payload.
 
 * Writer: seqlock (odd while writing), heartbeat every 500 ms. Reader: copy, retry if the counter moved.
@@ -44,6 +44,12 @@ Slot = `SlotHeader` (magic `HPBRIDGE`, version 1.0, seqlock counter, heartbeat, 
 * No heartbeat for 3 s = **Stale**; 10 s more, or heartbeat 0 (closed) = **Disconnected**. `pairTarget = 0` = Disconnect.
 * Major version mismatch = **Incompatible** (no data exchanged).
 * Crashed instances' slots are removed after an hour; discovery lists only alive ones.
+* Closing an instance writes heartbeat 0, unmaps its own slot and removes the slot name immediately.
+  Windows uses POSIX file disposition so other instances' mapped readers do not block removal. Existing
+  mappings remain readable until released; disconnected peers and housekeeping release their readers.
+  A missing partner slot becomes Disconnected on the next poll. Filesystems without POSIX disposition
+  use ordinary deletion, retried when housekeeping releases readers of closed slots.
+  Version 1.1 changes cleanup only; the layout and compatibility with version 1.0 are preserved.
 
 ## Shared code
 
@@ -52,8 +58,9 @@ are copied byte-for-byte into HPDG `Source/Services/HPBridge/`. `HPSAMPLER_Tests
 
 ## Tests
 
-* `HPSAMPLER_Tests`: handshake from either side, both directions + ack, busy partner refused, Stale, Disconnect,
-  closed partner never shown Connected, shared files in sync.
+* `HPSAMPLER_Tests` (or `--bridge-only`): handshake from either side, both directions + ack, busy partner refused,
+  Stale, Disconnect, immediate close cleanup with multiple mapped readers (including a separate process),
+  closed marker and final payload readable after unlink, live peers preserved, shared files in sync.
 * `HPSAMPLER_Tests --e2e-hpdg` with a running HPDG Standalone: discovered, connected, a real drum guide received and
   validated (49 events / 4 bars on the default Boom Bap pattern), context acknowledged by HPDG.
 

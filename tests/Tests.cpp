@@ -660,9 +660,93 @@ void testLiveBridge()
     const auto file = bridgeSlotFile(PeerType::Hpdg, hpdg->getInstanceId());
     hpdg.reset();
     CHECK(!file.existsAsFile(), "closed instance removes its slot");
-    sampler->tick(juce::Time::currentTimeMillis());
+    sampler->tick(juce::Time::currentTimeMillis() + 6000); // housekeeping drops the old reader first
+    CHECK(sampler->getState() == BridgeConnectionState::Disconnected, "missing closed partner disconnects on the next poll");
     sampler->tick(juce::Time::currentTimeMillis() + kBridgeGiveUpMs + 1000);
     CHECK(sampler->getState() != BridgeConnectionState::Connected, "closed partner is never shown Connected");
+}
+
+void testBridgeMappedCleanup()
+{
+    using namespace hpbridge;
+    auto owner = std::make_unique<BridgeSession>(PeerType::Hpdg, "mapped cleanup owner");
+    owner->publish(kDrumGuideSchemaV1, "{\"cleanup\":true}");
+    const auto file = bridgeSlotFile(PeerType::Hpdg, owner->getInstanceId());
+    auto reader = BridgeSlot::openForReading(file);
+    CHECK(reader != nullptr, "cleanup: another reader maps the owner's slot");
+    if (!reader) return;
+    BridgeSession observer(PeerType::Sampler, "cleanup observer");
+    BridgeSession otherObserver(PeerType::Sampler, "second cleanup observer");
+    observer.discover(); otherObserver.discover(); // discovery caches mappings too, even without connecting
+    owner.reset();
+    CHECK(!file.existsAsFile(), "cleanup: owner slot disappears while several readers still hold it mapped");
+    SlotHeader header {};
+    juce::String json;
+    CHECK(reader->readPayload(header, json) && header.heartbeatMs == 0 && header.pairTarget == 0 && json == "{\"cleanup\":true}",
+          "cleanup: existing readers can safely read the closed marker and last payload after unlink");
+    auto live = std::make_unique<BridgeSession>(PeerType::Hpdg, "still alive");
+    const auto liveFile = bridgeSlotFile(PeerType::Hpdg, live->getInstanceId());
+    bool seesLive = false, seesClosed = false;
+    for (const auto& peer : observer.discover())
+    { seesLive = seesLive || peer.id == live->getInstanceId(); seesClosed = seesClosed || peer.id == header.instanceId; }
+    CHECK(seesLive && !seesClosed && liveFile.existsAsFile(), "cleanup: discovery keeps the live peer and excludes the closed one");
+    reader.reset();
+    observer.tick(juce::Time::currentTimeMillis() + 6000);
+    otherObserver.tick(juce::Time::currentTimeMillis() + 6000);
+    CHECK(!file.existsAsFile() && liveFile.existsAsFile(), "cleanup: housekeeping releases closed readers without removing a live slot");
+}
+
+int bridgeReaderProcess(int argc, char** argv)
+{
+    if (argc != 6) return 2;
+    const juce::File slot(argv[2]), ready(argv[3]), closed(argv[4]), release(argv[5]);
+    auto reader = hpbridge::BridgeSlot::openForReading(slot);
+    if (!reader || !ready.replaceWithText("ready")) return 3;
+    const auto until = juce::Time::getMillisecondCounter() + 10000u;
+    bool observedClose = false;
+    while (juce::Time::getMillisecondCounter() < until)
+    {
+        hpbridge::SlotHeader header {};
+        juce::String json;
+        if (!observedClose && reader->readPayload(header, json) && header.heartbeatMs == 0)
+        {
+            if (json != "{\"crossProcess\":true}" || !closed.replaceWithText("closed")) return 4;
+            observedClose = true;
+        }
+        if (release.existsAsFile()) return observedClose ? 0 : 5;
+        juce::Thread::sleep(5);
+    }
+    return 6;
+}
+
+void testBridgeCrossProcessCleanup()
+{
+    using namespace hpbridge;
+    auto owner = std::make_unique<BridgeSession>(PeerType::Hpdg, "cross-process cleanup");
+    owner->publish(kDrumGuideSchemaV1, "{\"crossProcess\":true}");
+    const auto file = bridgeSlotFile(PeerType::Hpdg, owner->getInstanceId());
+    juce::TemporaryFile ready(".ready"), closed(".closed"), release(".release");
+    juce::ChildProcess child;
+    const bool started = child.start({ juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName(),
+        "--bridge-reader-test", file.getFullPathName(), ready.getFile().getFullPathName(), closed.getFile().getFullPathName(), release.getFile().getFullPathName() });
+    CHECK(started, "cleanup across processes: reader helper started");
+    if (!started) return;
+    const auto waitFile = [&](const juce::File& marker)
+    {
+        const auto until = juce::Time::getMillisecondCounter() + 5000u;
+        while (!marker.existsAsFile() && child.isRunning() && juce::Time::getMillisecondCounter() < until) juce::Thread::sleep(5);
+        return marker.existsAsFile();
+    };
+    const bool mapped = waitFile(ready.getFile());
+    CHECK(mapped, "cleanup across processes: separate process holds the mapping");
+    owner.reset();
+    CHECK(mapped && !file.existsAsFile(), "cleanup across processes: closing owner unlinks its slot while the other process keeps reading");
+    CHECK(waitFile(closed.getFile()) && closed.getFile().loadFileAsString() == "closed", "cleanup across processes: reader observes closed marker and preserved payload");
+    release.getFile().replaceWithText("release");
+    const bool finished = child.waitForProcessToFinish(2000);
+    CHECK(finished && child.getExitCode() == 0, "cleanup across processes: reader exits cleanly");
+    if (!finished) { child.kill(); child.waitForProcessToFinish(1000); }
+    file.deleteFile(); // clean this unique fixture even when running against the old broken implementation
 }
 
 void testSharedBridgeFilesInSync()
@@ -1098,6 +1182,13 @@ void testPatternMidi()
 int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
+    if (argc > 1 && juce::String(argv[1]) == "--bridge-reader-test") return bridgeReaderProcess(argc, argv);
+    if (argc > 1 && juce::String(argv[1]) == "--bridge-only")
+    {
+        testLiveBridge(); testBridgeMappedCleanup(); testBridgeCrossProcessCleanup(); testSharedBridgeFilesInSync();
+        std::cout << checks - failures << "/" << checks << " bridge checks passed\n";
+        return failures ? 1 : 0;
+    }
     if (argc > 1 && juce::String(argv[1]) == "--pattern-midi-only")
     {
         testPatternMidi();
@@ -1235,6 +1326,8 @@ int main(int argc, char** argv)
     testPersistenceAndBridge();
     testContextFeatures();
     testLiveBridge();
+    testBridgeMappedCleanup();
+    testBridgeCrossProcessCleanup();
     testSharedBridgeFilesInSync();
     testStemMidi();
     testPatternMidi();

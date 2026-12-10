@@ -20,6 +20,28 @@ namespace
 constexpr char kMagic[8] { 'H', 'P', 'B', 'R', 'I', 'D', 'G', 'E' };
 constexpr juce::int64 kDeadSlotMs = 60 * 60 * 1000;
 
+bool removeSlotFile(const juce::File& path)
+{
+   #if JUCE_WINDOWS
+    // DeleteFileW refuses a file that a peer still has mapped (ERROR_ACCESS_DENIED), even with
+    // FILE_SHARE_DELETE. POSIX disposition removes the name while existing mappings stay valid.
+    const auto file = CreateFileW(path.getFullPathName().toWideCharPointer(), DELETE,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE)
+    {
+        // FileDispositionInfoEx and its one-DWORD structure may be hidden by JUCE's older SDK target.
+        // These are the Windows 10 information class and FILE_DISPOSITION_FLAG_DELETE | POSIX_SEMANTICS.
+        constexpr auto dispositionInfoEx = static_cast<FILE_INFO_BY_HANDLE_CLASS>(21);
+        DWORD flags = 0x00000001u | 0x00000002u;
+        const bool removed = SetFileInformationByHandle(file, dispositionInfoEx, &flags, sizeof(flags)) != 0;
+        CloseHandle(file);
+        if (removed) return true;
+    }
+   #endif
+    return path.deleteFile(); // other platforms, or a filesystem without POSIX disposition
+}
+
 std::atomic<std::uint32_t>& counterAt(char* base) noexcept
 {
     static_assert(sizeof(std::atomic<std::uint32_t>) == sizeof(std::uint32_t) && std::atomic<std::uint32_t>::is_always_lock_free);
@@ -229,7 +251,7 @@ BridgeSession::~BridgeSession()
         own.reset();
     }
     readers.clear();
-    bridgeSlotFile(selfType, selfId).deleteFile();
+    removeSlotFile(bridgeSlotFile(selfType, selfId));
 }
 
 void BridgeSession::setDisplayName(const juce::String& n)
@@ -294,6 +316,7 @@ void BridgeSession::connectTo(std::uint64_t peerId)
 
 void BridgeSession::disconnect()
 {
+    if (header.pairTarget != 0) readers.erase(bridgeSlotFile(otherType, header.pairTarget).getFullPathName());
     header.pairTarget = 0;
     header.ackRevision = 0;
     headerDirty = true;
@@ -347,7 +370,17 @@ void BridgeSession::tick(juce::int64 now)
     {
         lastCleanupMs = now;
         for (auto it = readers.begin(); it != readers.end();)
-            it = juce::File(it->first).existsAsFile() ? std::next(it) : readers.erase(it);
+        {
+            const juce::File file(it->first);
+            SlotHeader h {};
+            const bool closed = it->second->readHeader(h) && h.heartbeatMs <= 0;
+            if (closed || !file.existsAsFile())
+            {
+                it = readers.erase(it);
+                if (closed) removeSlotFile(file); // retry a close that an older filesystem / peer kept mapped
+            }
+            else ++it;
+        }
         for (const auto& f : bridgeDirectory().findChildFiles(juce::File::findFiles, false, "*.slot"))
             if (now - f.getLastModificationTime().toMilliseconds() > kDeadSlotMs && f != bridgeSlotFile(selfType, selfId))
             {
@@ -356,7 +389,7 @@ void BridgeSession::tick(juce::int64 now)
                 if (r == nullptr || !r->readHeader(h) || h.heartbeatMs <= 0 || now - h.heartbeatMs > kDeadSlotMs)
                 {
                     readers.erase(f.getFullPathName());
-                    f.deleteFile();
+                    removeSlotFile(f);
                 }
             }
     }
@@ -386,13 +419,18 @@ void BridgeSession::tick(juce::int64 now)
 
     if (header.pairTarget != 0)
     {
-        auto* r = readerFor(bridgeSlotFile(otherType, header.pairTarget));
+        const auto partnerFile = bridgeSlotFile(otherType, header.pairTarget);
+        auto* r = readerFor(partnerFile);
         SlotHeader h {};
         const bool ok = r != nullptr && r->readHeader(h);
         if (!ok)
         {
-            if (state == BridgeConnectionState::Connected) setState(BridgeConnectionState::Stale, "partner slot unreadable");
-            if (now - stateSinceMs > kBridgeGiveUpMs) { lastError = "partner is gone"; disconnect(); }
+            if (!partnerFile.existsAsFile()) { lastError = "partner closed"; disconnect(); }
+            else
+            {
+                if (state == BridgeConnectionState::Connected) setState(BridgeConnectionState::Stale, "partner slot unreadable");
+                if (now - stateSinceMs > kBridgeGiveUpMs) { lastError = "partner is gone"; disconnect(); }
+            }
         }
         else if (h.versionMajor != kSlotVersionMajor)
         {
