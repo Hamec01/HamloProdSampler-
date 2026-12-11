@@ -38,6 +38,10 @@ private:
     int64_t snapped(double frame, bool force = false) const;
     int candidateAt(juce::Point<int> p, int& edge) const; // edge: -1 start, 1 end, 0 body
     int padRegionAt(juce::Point<int> p) const;
+    // a pad that plays to the end of the file is shown as a start line, not as a region over the rest of the file
+    bool padIsToEnd(int pad) const;
+    double padShownEnd(int pad) const; // to-end pads: up to the next pad's start on this source, else its end
+    int toEndLineAt(juce::Point<int> p) const; // a to-end pad whose start line is under the mouse (wave area)
     bool startOnlySelection() const; // LEN: TO END click: only a start marker, the region runs to the end
     void showContextMenu(const juce::MouseEvent&);
 

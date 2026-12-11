@@ -571,8 +571,8 @@ void Engine::process(juce::AudioBuffer<float>& out, juce::MidiBuffer& midi, cons
         playing = true;
         startTick = internalTick;
     }
-    // DAW stopped: everything it played stops (an offline render keeps its tails)
-    if (!hostDriving && wasHostDriving && !host.offline) fadeTokens(kSeqToken | kMidiToken);
+    // DAW stopped / paused: everything it played stops, and so does a sample being listened to (an offline render keeps its tails)
+    if (!hostDriving && wasHostDriving && !host.offline) { fadeTokens(kSeqToken | kMidiToken); stopPreviewNow(); }
     hostDriven.store(hostDriving);
     if (host.recording) hostEverRecorded = true;
     // FL Studio does not tell a plug-in that it records: there "when the DAW records" means while it plays
@@ -601,8 +601,9 @@ void Engine::process(juce::AudioBuffer<float>& out, juce::MidiBuffer& midi, cons
     const bool rec = playing && (recording.load()
                      || (hostDriving && (s.hostCapture == HostCapture::Always
                                          || (s.hostCapture == HostCapture::WhenRecording && dawRecords))));
-    // Closed window: the DAW's Play does not start MAIN (DAW notes still play the pads). An export keeps what was before it.
-    if (!host.offline) windowLatched = windowOpen.load();
+    // Closed or covered window: the DAW's Play does not start MAIN (DAW notes still play the pads). Decided when the DAW
+    // starts: once MAIN plays it goes on (another plug-in may be opened over it) until the DAW stops. An export keeps what was before it.
+    if (!host.offline && (!hostDriving || !wasHostDriving)) windowLatched = windowOpen.load();
     const bool gated = hostDriving && s.mainNeedsWindow && !windowLatched;
     if (gated && !wasGated) // the window was closed while MAIN played
     {

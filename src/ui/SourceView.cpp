@@ -261,9 +261,10 @@ void WaveCanvas::paint(juce::Graphics& g)
     {
         const auto& p = st.pads[(size_t) i];
         if (!p.assigned || p.src != owner.getSlot()) continue;
-        const float x0 = (float) frameToX((double) p.start), x1 = (float) frameToX((double) p.end);
+        const float x0 = (float) frameToX((double) p.start), x1 = (float) frameToX(padShownEnd(i));
         if (x1 < 0 || x0 > getWidth()) continue;
         const bool sel = owner.proc.ui.selectedPad == i;
+        if (padIsToEnd(i) && !sel) continue; // a start line (drawn over the wave below), no tint up to the end
         g.setColour(col.withAlpha(sel ? 0.18f : 0.07f));
         g.fillRect(juce::Rectangle<float>(x0, (float) wave.getY(), std::max(1.0f, x1 - x0), (float) wave.getHeight()));
     }
@@ -290,6 +291,22 @@ void WaveCanvas::paint(juce::Graphics& g)
         g.drawVerticalLine((int) x, (float) wave.getBottom() - h, (float) wave.getBottom());
     }
 
+    // pads that play to the end: one line at the start, in the source colour (the new START marker is white)
+    for (int i = 0; i < kNumPads; ++i)
+    {
+        const auto& p = st.pads[(size_t) i];
+        if (!p.assigned || p.src != owner.getSlot() || !padIsToEnd(i) || owner.editingPad() == i) continue;
+        const float x = (float) frameToX((double) p.start);
+        if (x < -2 || x > getWidth() + 2) continue;
+        const bool sel = owner.proc.ui.selectedPad == i;
+        const float top = (float) wave.getY(), bot = (float) wave.getBottom();
+        g.setColour(sel ? col.brighter(0.6f) : col);
+        g.fillRect(juce::Rectangle<float>(x - (sel ? 1.5f : 1.0f), top, sel ? 3.0f : 2.0f, bot - top));
+        juce::Path h;
+        h.addTriangle(x, top, x + 8, top + 5, x, top + 10);
+        g.fillPath(h);
+    }
+
     // selection
     if (startOnlySelection())
     {
@@ -304,7 +321,9 @@ void WaveCanvas::paint(juce::Graphics& g)
         g.fillPath(h);
         g.setFont(theme::ui(11.0f, true));
         g.setColour(juce::Colours::white.withAlpha(0.7f));
-        g.drawText("START -> to the end   Enter = next free pad", juce::Rectangle<float>(x0 + 14, top + 1, 300.0f, 14.0f).toNearestInt(),
+        const int ep = owner.editingPad();
+        g.drawText(ep >= 0 ? padLabel(ep) + " -> to the end   drag the line to move the start" : juce::String("START -> to the end   Enter = next free pad"),
+                   juce::Rectangle<float>(x0 + 14, top + 1, 340.0f, 14.0f).toNearestInt(),
                    juce::Justification::centredLeft);
     }
     else if (v.selStart >= 0 && v.selEnd > v.selStart)
@@ -351,14 +370,14 @@ void WaveCanvas::paint(juce::Graphics& g)
     {
         const auto& p = st.pads[(size_t) i];
         if (!p.assigned || p.src != owner.getSlot()) continue;
-        const float x0 = (float) frameToX((double) p.start), x1 = (float) frameToX((double) p.end);
+        const float x0 = (float) frameToX((double) p.start), x1 = (float) frameToX(padShownEnd(i));
         if (x1 < 0 || x0 > getWidth()) continue;
         const bool sel = owner.proc.ui.selectedPad == i;
-        auto r = juce::Rectangle<float>(x0, (float) pb.getY() + 2, std::max(3.0f, x1 - x0), (float) pb.getHeight() - 3);
+        auto r = juce::Rectangle<float>(x0, (float) pb.getY() + 2, std::max(3.0f, x1 - x0 - (padIsToEnd(i) ? 1.0f : 0.0f)), (float) pb.getHeight() - 3);
         g.setColour(col.withAlpha(sel ? 0.95f : 0.6f));
         g.fillRoundedRectangle(r, 2.0f);
         g.setColour(theme::screen);
-        if (r.getWidth() > 24) g.drawText(padLabel(i), r.toNearestInt().reduced(3, 0), juce::Justification::centredLeft);
+        if (r.getWidth() > 24) g.drawText(padLabel(i) + (padIsToEnd(i) && r.getWidth() > 40 ? " >" : ""), r.toNearestInt().reduced(3, 0), juce::Justification::centredLeft);
     }
 
     // candidate band
@@ -476,21 +495,60 @@ int WaveCanvas::padRegionAt(juce::Point<int> p) const
 {
     if (!padBand().contains(p)) return -1;
     const auto& st = owner.proc.project.state();
+    int best = -1; // overlapping regions: the one that starts last (it is drawn on top)
     for (int i = 0; i < kNumPads; ++i)
     {
         const auto& pad = st.pads[(size_t) i];
         if (!pad.assigned || pad.src != owner.getSlot()) continue;
-        if (p.x >= frameToX((double) pad.start) && p.x <= frameToX((double) pad.end)) return i;
+        if (p.x >= frameToX((double) pad.start) - 2 && p.x <= frameToX(padShownEnd(i))
+            && (best < 0 || pad.start >= st.pads[(size_t) best].start)) best = i;
     }
-    return -1;
+    return best;
+}
+
+bool WaveCanvas::padIsToEnd(int pad) const
+{
+    const auto d = owner.data();
+    if (d == nullptr || pad < 0 || pad >= kNumPads) return false;
+    const auto& p = owner.proc.project.state().pads[(size_t) pad];
+    return p.assigned && p.src == owner.getSlot() && p.end >= d->numFrames - 1;
+}
+
+double WaveCanvas::padShownEnd(int pad) const
+{
+    const auto& st = owner.proc.project.state();
+    const auto& p = st.pads[(size_t) pad];
+    if (!padIsToEnd(pad)) return (double) p.end;
+    int64_t e = p.end;
+    for (int i = 0; i < kNumPads; ++i)
+    {
+        const auto& o = st.pads[(size_t) i];
+        if (i != pad && o.assigned && o.src == p.src && o.start > p.start) e = std::min(e, o.start);
+    }
+    return (double) e;
+}
+
+int WaveCanvas::toEndLineAt(juce::Point<int> p) const
+{
+    if (!waveArea().contains(p)) return -1;
+    int best = -1;
+    double bestDist = 6.0;
+    for (int i = 0; i < kNumPads; ++i)
+    {
+        if (!padIsToEnd(i) || owner.editingPad() == i) continue;
+        const double dist = std::abs(p.x - frameToX((double) owner.proc.project.state().pads[(size_t) i].start));
+        if (dist <= bestDist) { bestDist = dist; best = i; }
+    }
+    return best;
 }
 
 bool WaveCanvas::startOnlySelection() const
 {
     const auto d = owner.data();
     const auto& v = owner.view();
-    return d != nullptr && owner.proc.ui.chopLength == LengthMode::ToEnd && owner.editingPad() < 0 && v.selectedCandidate < 0
-        && v.selStart >= 0 && v.selEnd >= d->numFrames && v.selStart < d->numFrames - 1;
+    if (d == nullptr || v.selStart < 0 || v.selEnd < d->numFrames || v.selStart >= d->numFrames - 1) return false;
+    if (owner.editingPad() >= 0) return padIsToEnd(owner.editingPad()); // a to-end pad is edited by its start line
+    return owner.proc.ui.chopLength == LengthMode::ToEnd && v.selectedCandidate < 0;
 }
 
 void WaveCanvas::mouseMove(const juce::MouseEvent& e)
@@ -499,6 +557,7 @@ void WaveCanvas::mouseMove(const juce::MouseEvent& e)
     auto cursor = juce::MouseCursor::NormalCursor;
     int edge = 0;
     if (candidateAt(e.getPosition(), edge) >= 0 && edge != 0) cursor = juce::MouseCursor::LeftRightResizeCursor;
+    else if (toEndLineAt(e.getPosition()) >= 0) cursor = juce::MouseCursor::LeftRightResizeCursor;
     else if (waveArea().contains(e.getPosition()) && startOnlySelection())
         cursor = std::abs(e.x - frameToX((double) v.selStart)) <= 6 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::IBeamCursor;
     else if (waveArea().contains(e.getPosition()) && v.selStart >= 0)
@@ -570,6 +629,18 @@ void WaveCanvas::mouseDown(const juce::MouseEvent& e)
         return;
     }
     if (candBand().contains(p)) return;
+
+    // the start line of a pad that plays to the end: grab it to move the start (a click selects and plays the pad)
+    if (const int lp = toEndLineAt(p); lp >= 0 && !(startOnlySelection() && std::abs(p.x - frameToX((double) v.selStart)) <= 3))
+    {
+        const auto& pr = owner.proc.project.state().pads[(size_t) lp];
+        owner.proc.ui.selectedPad = lp;
+        owner.proc.ui.editingPad = lp;
+        owner.setSelection(pr.start, pr.end, true);
+        owner.refresh();
+        drag = Drag::SelStart;
+        return;
+    }
 
     const double f = xToFrame(p.x);
     if (startOnlySelection())
@@ -1189,7 +1260,7 @@ void SourceView::updateHeader()
     }
     else if (tool == 2 || tool == 5)
     {
-        if (tool == 2) { focusBox.addItem("1/4 beat", 1); focusBox.addItem("1/2 beat", 2); focusBox.addItem("1 beat", 3); focusBox.addItem("2 beats", 4); focusBox.addItem("1 bar", 5); focusBox.setSelectedId(3, juce::dontSendNotification); }
+        if (tool == 2) { focusBox.addItem("1/4 beat", 1); focusBox.addItem("1/2 beat", 2); focusBox.addItem("1 beat", 3); focusBox.addItem("1.5 beats", 6); focusBox.addItem("2 beats", 4); focusBox.addItem("1 bar", 5); focusBox.addItem("2 bars", 7); focusBox.addItem("4 bars", 8); focusBox.setSelectedId(3, juce::dontSendNotification); }
         else { focusBox.addItem("1 bar", 1); focusBox.addItem("1/2", 2); focusBox.addItem("1/4", 3); focusBox.addItem("1/8", 4); focusBox.addItem("1/16", 5); focusBox.setSelectedId(3, juce::dontSendNotification); }
         amount.setRange(1, 32, 1);
         amountLabel.setText(tool == 2 ? "slices" : "", juce::dontSendNotification);
@@ -1546,8 +1617,9 @@ void SourceView::runChopTool(bool again)
     else if (tool == 2)
     {
         if (!g.valid()) { proc.setStatus("The analysis is still running..."); return; }
-        static const double beats[] = { 0.25, 0.5, 1.0, 2.0, 4.0 };
-        c = ChopEngine::beatSlicer(*d, hasSel ? from : (int64_t) std::max(0.0, g.originFrame()), (int) amount.getValue(), beats[juce::jlimit(0, 4, focusBox.getSelectedId() - 1)], g);
+        // ids 1..5 are the original lengths (kept so a saved choice still means the same), 6..8 were added later
+        static const double beats[] = { 0.25, 0.5, 1.0, 2.0, 4.0, 1.5, 8.0, 16.0 };
+        c = ChopEngine::beatSlicer(*d, hasSel ? from : (int64_t) std::max(0.0, g.originFrame()), (int) amount.getValue(), beats[juce::jlimit(0, 7, focusBox.getSelectedId() - 1)], g);
     }
     else if (tool == 3 && focusBox.getSelectedId() == 1 && g.valid())
     {

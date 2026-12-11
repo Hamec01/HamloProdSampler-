@@ -339,7 +339,7 @@ void ControlStrip::nowMenu()
     m.addItem(1, "MAIN + DAW notes (a note that is in both sounds once)", true, st.hostPlays == HostPlays::Both);
     m.addItem(2, "Only MAIN (DAW notes are ignored unless recording)", true, st.hostPlays == HostPlays::Main);
     m.addItem(3, "Only DAW notes (MAIN is silent)", true, st.hostPlays == HostPlays::DawNotes);
-    m.addItem(5, "MAIN follows the DAW only while this window is open", true, st.mainNeedsWindow);
+    m.addItem(5, "DAW Play starts MAIN only when this window is open and in front", true, st.mainNeedsWindow);
     m.addSectionHeader("Write DAW notes and pads into MAIN");
     m.addItem(11, proc.hostIsFL ? "When the DAW records (FL does not report it: while FL plays)" : "When the DAW records",
               true, st.hostCapture == HostCapture::WhenRecording);

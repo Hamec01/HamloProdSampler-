@@ -270,7 +270,27 @@ void HPSamplerEditor::updateWindowOpen()
     bool open = isShowing();
    #if JUCE_WINDOWS
     // a host may only hide its own window around the editor
-    if (open) if (auto* peer = getPeer()) open = ::IsWindowVisible((HWND) peer->getNativeHandle()) != 0;
+    if (open) if (auto* peer = getPeer()) open = ::IsWindowVisible((HWND) peer->getNativeHandle()) != 0 && !::IsIconic(::GetAncestor((HWND) peer->getNativeHandle(), GA_ROOT));
+    // "open" = in front: another plug-in window over this one (the host keeps both open) counts as closed.
+    // A grid of points over the editor: at least half of them must be this window, not one above it.
+    if (open)
+        if (auto* peer = getPeer())
+        {
+            const auto me = (HWND) peer->getNativeHandle();
+            RECT r {};
+            ::GetWindowRect(me, &r);
+            int mine = 0, seen = 0;
+            for (int iy = 0; iy < 5; ++iy)
+                for (int ix = 0; ix < 5; ++ix)
+                {
+                    const POINT pt { r.left + (LONG) ((r.right - r.left) * (ix + 0.5) / 5), r.top + (LONG) ((r.bottom - r.top) * (iy + 0.5) / 5) };
+                    const HWND w = ::WindowFromPoint(pt);
+                    if (w == nullptr) continue; // off screen
+                    ++seen;
+                    if (w == me || ::IsChild(me, w)) ++mine;
+                }
+            open = seen == 0 || mine * 2 >= seen;
+        }
    #endif
     proc.engine.windowOpen = open;
 }

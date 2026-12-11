@@ -114,6 +114,14 @@ private:
             s.events.push_back({ newId(), 2, 1440, -1, 720, 0.7f });
         });
         proc->ui.selectedPad = 0;
+        if (juce::SystemStats::getEnvironmentVariable("HPS_SHOT_TOEND", {}).isNotEmpty())
+        {
+            // LEN: TO END: eight pads that each play from their start to the end of the file (shown as start lines)
+            proc->ui.chopLength = LengthMode::ToEnd;
+            for (int i = 0; i < 8; ++i) proc->assignToPad(4 + i, 0, beat * (3 + i * 2) + beat / 3, d->numFrames);
+            proc->ui.selectedPad = 7;
+            v.viewStart = 0; v.viewLen = (double) beat * 22; v.selStart = v.selEnd = -1;
+        }
     }
 
     juce::StringArray args;

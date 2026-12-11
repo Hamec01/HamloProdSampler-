@@ -343,9 +343,15 @@ void testWindowClosed()
     r.e.windowOpen = true; r.host.playing = true; r.host.ppq = 0.0;
     beat(); beat();
     CHECK(hits() >= 3, "window open: MAIN follows the DAW");
-    r.e.windowOpen = false; const int h = hits();
+    r.e.windowOpen = false; const int h0 = hits();
     beat(); beat();
-    CHECK(hits() == h && r.voices(0) == 0, "closing the window silences MAIN");
+    CHECK(hits() > h0, "window covered / closed while MAIN plays: it goes on until the DAW stops");
+    r.host.playing = false; for (int i = 0; i < 20; ++i) r.block();
+    CHECK(r.voices(0) == 0, "DAW stop / pause silences MAIN");
+    const int h = hits();
+    r.host.playing = true; r.host.ppq = 0.0;
+    beat(); beat();
+    CHECK(hits() == h, "next DAW Play with the window covered: MAIN stays silent");
     r.host.playing = false; for (int i = 0; i < 20; ++i) r.block();
     r.e.setInternalPlaying(true, true); for (int i = 0; i < 8; ++i) r.block();
     CHECK(hits() == h + 1, "the plug-in's own PLAY is not affected");
@@ -818,6 +824,15 @@ void testAnalysisAndChop()
 
     const auto sl = ChopEngine::beatSlicer(*d, 0, 8, 1.0, g);
     CHECK(sl.size() == 8 && std::abs((double) (sl[1].start - sl[0].start) - 26460.0) < 2.0, "beat slicer: 1 beat each");
+    {
+        const auto s15 = ChopEngine::beatSlicer(*d, 0, 3, 1.5, g);
+        CHECK(s15.size() == 3 && std::abs((double) (s15[1].start - s15[0].start) - 39690.0) < 2.0, "beat slicer: 1.5 beats each");
+        const auto s15b = ChopEngine::beatSlicer(*d, 26460, 2, 1.5, g); // from beat 2: starts on beat 2, not on 1.5
+        CHECK(!s15b.empty() && std::abs((double) s15b[0].start - 26460.0) < 2.0, "beat slicer: 1.5 beats starts on the beat");
+        const auto s2b = ChopEngine::beatSlicer(*d, 4 * 26460 + 100, 1, 8.0, g); // from bar 2: starts on bar 2
+        CHECK(!s2b.empty() && std::abs((double) s2b[0].start - 4 * 26460.0) < 2.0
+              && std::abs((double) (s2b[0].end - s2b[0].start) - 8 * 26460.0) < 2.0, "beat slicer: 2 bars starts on the bar");
+    }
     const auto rg = ChopEngine::equalRegions(1000, 9000, 4);
     CHECK(rg.size() == 4 && rg[0].start == 1000 && rg[3].end == 9000, "equal regions cover the selection");
     {

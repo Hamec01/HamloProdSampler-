@@ -254,10 +254,13 @@ std::vector<ChopCandidate> ChopEngine::beatSlicer(const SourceData& data, int64_
     std::vector<ChopCandidate> out;
     if (!grid.valid() || count <= 0 || beatsEach <= 0.0) return out;
     const double step = grid.framesPerBeat() * beatsEach;
-    // start on the grid position at / just before `from`
-    const double rel = ((double) from - grid.originFrame()) / step;
-    double pos = grid.originFrame() + std::floor(rel + 1e-6) * step;
-    if (pos < 0) pos += step * std::ceil(-pos / step);
+    // start on the grid line at / just before `from`: a slice length that divides the bar snaps to its own
+    // multiples (as before); longer ones (2 / 4 bars) snap to the bar, odd ones (1.5 beats) to the beat
+    const double unitBeats = beatsEach >= 4.0 ? 4.0 : (std::fmod(4.0, beatsEach) < 1.0e-9 ? beatsEach : 1.0);
+    const double unit = grid.framesPerBeat() * unitBeats;
+    const double rel = ((double) from - grid.originFrame()) / unit;
+    double pos = grid.originFrame() + std::floor(rel + 1e-6) * unit;
+    if (pos < 0) pos += unit * std::ceil(-pos / unit);
     for (int i = 0; i < count; ++i)
     {
         const int64_t s = (int64_t) std::llround(pos + i * step), e = (int64_t) std::llround(pos + (i + 1) * step);
