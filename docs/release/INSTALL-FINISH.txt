@@ -1,0 +1,9 @@
+HPSAMPLER is installed.
+
+1. Open your 64-bit DAW and rescan VST3 plugins.
+2. Insert HPSAMPLER (HamloProd) on an instrument track - it is an instrument, not an effect.
+3. Drop an audio file on the SRC 1 button, press FIND, then -> PADS.
+
+The guide with pictures (GUIDE.html) and the README are in the HPSAMPLER.vst3\Documentation folder;
+the README is also in Start menu -> HamloProd -> HPSAMPLER README.
+If Windows asks for a restart, do it before opening your DAW.

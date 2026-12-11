@@ -135,6 +135,12 @@ target_link_libraries(HPSAMPLER_Shot PRIVATE HPSAMPLER HPSAMPLER_Core juce::juce
 target_compile_definitions(HPSAMPLER_Shot PRIVATE JUCE_STANDALONE_APPLICATION=1)
 target_include_directories(HPSAMPLER_Shot PRIVATE src)
 
+# Screens of the tutorial (docs / site): the real editor in prepared states (not shipped)
+add_executable(HPSAMPLER_TutorialShot WIN32 tools/TutorialShot.cpp)
+target_link_libraries(HPSAMPLER_TutorialShot PRIVATE HPSAMPLER HPSAMPLER_Core juce::juce_audio_utils)
+target_compile_definitions(HPSAMPLER_TutorialShot PRIVATE JUCE_STANDALONE_APPLICATION=1)
+target_include_directories(HPSAMPLER_TutorialShot PRIVATE src)
+
 # Drives the processor + editor (DAW transport, keys, MAIN tools) and checks the result (not shipped)
 add_executable(HPSAMPLER_AppCheck tools/AppCheck.cpp)
 target_link_libraries(HPSAMPLER_AppCheck PRIVATE HPSAMPLER HPSAMPLER_Core juce::juce_audio_utils)
