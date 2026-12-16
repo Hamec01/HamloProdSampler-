@@ -59,6 +59,7 @@ struct UiState
     int mainScrollY = 0;
     bool showGuide = true;
     bool mainMidiMelody = true;         // MAIN MIDI exports the arranged musical notes; menu also offers pad triggers
+    int64_t newNoteTicks = 0;           // > 0: MAIN takes this length for the next notes (a pad was just fitted), then clears it
     int64_t mainCursorTick = 0;         // MAIN's marker (last click in the ruler / notes): PLAY starts here
     enum class AutoPlay { Off, Whole, Edge };
     AutoPlay autoPlay = AutoPlay::Whole; // SRC: what plays after the selection changed (Edge: 2 s at the moved edge)
@@ -125,6 +126,13 @@ public:
     int setCutGroup(CutScope scope, int group, bool toggle);
     bool padPlaysToEnd(int pad) const;
     void togglePadToEnd(int pad);
+    // FIT: the pads last exactly `beats` at the project tempo, whatever their edges are (0 = off). Their notes in MAIN that
+    // covered the whole sound (or reach past the new one) get the new length. One undo step.
+    void setPadsFit(const std::vector<int>& pads, double beats);
+    // The other way round: "this piece is `beats` long" gives the tempo (and beat 1) of the whole source.
+    bool setSourceTempoFromPiece(int slot, int64_t start, int64_t end, double beats);
+    static double tempoOfPiece(double seconds, double beats) { return seconds > 0.0 ? 60.0 * beats / seconds : 0.0; }
+    double pieceBeats(int slot, int64_t start, int64_t end, int pad = -1) const; // project beats it lasts without FIT
     void listenersChanged() { listeners.call([](Listener& l) { l.projectChanged(); }); } // redraw after a UiState change
     void updateFit() { syncEngine(); }
     bool fitReady(int slot) const { return fitPublished[(size_t) slot] != 0; }

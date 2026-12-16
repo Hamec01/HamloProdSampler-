@@ -597,7 +597,7 @@ void HPSamplerProcessor::assignToPad(int pad, int slot, int64_t start, int64_t e
         p.start = start;
         p.end = end;
         p.name = name.isNotEmpty() ? name : s.sources[(size_t) slot].name.substring(0, 10);
-        if (keepSettings) p.s = settings; // re-assigning keeps the pad's character
+        if (keepSettings) { p.s = settings; p.s.fitBeats = 0.0; } // re-assigning keeps the pad's character; FIT belonged to the old piece
         else p.s.chokeGroup = throughCutGroup(s, slot, end);
     });
     ui.selectedPad = pad;
@@ -662,7 +662,7 @@ int HPSamplerProcessor::autoMapCandidates(int slot, const std::vector<ChopCandid
             const bool keepSettings = p.assigned && p.src == slot; // a new round keeps what was set on the pad
             const auto settings = p.s;
             p = Pad {};
-            if (keepSettings) p.s = settings;
+            if (keepSettings) { p.s = settings; p.s.fitBeats = 0.0; }
             else p.s.chokeGroup = throughCutGroup(s, slot, cand.end);
             p.assigned = true;
             p.sliceId = sl.id;
@@ -782,8 +782,90 @@ void HPSamplerProcessor::togglePadToEnd(int pad)
         for (const auto& sl : project.state().slices) if (sl.id == p.sliceId) end = sl.end;
         if (end <= p.start || end >= d->numFrames) { setStatus(padLabel(pad) + " already plays to the end (drag its right edge to shorten it)"); return; }
     }
-    project.edit(padLabel(pad) + " length", [&](ProjectState& s) { s.pads[(size_t) pad].end = end; });
+    project.edit(padLabel(pad) + " length", [&](ProjectState& s)
+    {
+        s.pads[(size_t) pad].end = end;
+        s.pads[(size_t) pad].s.fitBeats = 0.0; // the rest of the file squeezed into a few bars is never wanted
+    });
     setStatus(padLabel(pad) + (end >= d->numFrames ? " plays to the end of the sample" : " is back to its chopped length"));
+}
+
+double HPSamplerProcessor::pieceBeats(int slot, int64_t start, int64_t end, int pad) const
+{
+    const auto d = project.sourceDataForSlot(slot);
+    if (d == nullptr || end <= start) return 0.0;
+    const auto& st = project.state();
+    const double seconds = (double) (end - start) / d->sampleRate;
+    const double src = effectiveSourceBpm(st.sources[(size_t) slot], d.get()), proj = st.settings.bpm > 20.0 ? st.settings.bpm : 120.0;
+    const auto sync = pad >= 0 ? effectiveSync(st.pads[(size_t) pad], st.settings) : st.settings.sync;
+    const double speed = pad >= 0 && st.pads[(size_t) pad].s.fitBeats <= 0.0 ? juce::jlimit(0.125, 8.0, (double) st.pads[(size_t) pad].s.speed) : 1.0;
+    return seconds * (sync != SyncMode::Off && src > 20.0 ? src : proj) / 60.0 / speed;
+}
+
+void HPSamplerProcessor::setPadsFit(const std::vector<int>& pads, double beats)
+{
+    beats = juce::jlimit(0.0, kMaxFitBeats, beats);
+    std::vector<int> todo;
+    std::array<double, kNumPads> oldTicks {};
+    const double bpm = project.state().settings.bpm > 20.0 ? project.state().settings.bpm : 120.0;
+    for (int i : pads)
+        if (i >= 0 && i < kNumPads && project.state().pads[(size_t) i].assigned)
+        {
+            todo.push_back(i);
+            oldTicks[(size_t) i] = padSyncInfo(i).outputSeconds * bpm / 60.0 * kPPQ;
+        }
+    if (todo.empty()) return;
+    const juce::String who = todo.size() == 1 ? padLabel(todo.front()) : juce::String((int) todo.size()) + " pads";
+    const int64_t ticks = std::max<int64_t>(1, std::llround(beats * kPPQ));
+    if (beats > 0.0 && todo.size() == 1) ui.newNoteTicks = ticks; // the next note drawn in MAIN is as long as the piece
+    project.edit((beats > 0.0 ? "Fit " : "Fit off ") + who, [&](ProjectState& s)
+    {
+        for (int i : todo)
+        {
+            auto& ps = s.pads[(size_t) i].s;
+            ps.fitBeats = beats;
+            if (beats > 0.0) ps.speed = 1.0f;
+        }
+        if (beats <= 0.0) return;
+        for (auto& e : s.events)
+            if (std::find(todo.begin(), todo.end(), e.pad) != todo.end()
+                && (e.length > ticks || (double) e.length >= 0.9 * oldTicks[(size_t) e.pad]))
+                e.length = ticks;
+    });
+    if (beats <= 0.0) { setStatus(who + ": FIT off, plays at its own length again"); return; }
+    juce::String msg = who + " fitted to " + beatsLabel(beats);
+    if (todo.size() == 1)
+    {
+        const auto info = padSyncInfo(todo.front());
+        msg << "  (time x" << juce::String(info.timeRatio, 3) << ")";
+        if (std::abs(info.outputSeconds * bpm / 60.0 - beats) > 0.01) msg << "  - too far: 8 times shorter or longer is the limit";
+        else if (info.extreme) msg << "  - a big stretch, artifacts are likely";
+        else msg << ": drag its edges, the length in MAIN stays";
+    }
+    setStatus(msg);
+}
+
+bool HPSamplerProcessor::setSourceTempoFromPiece(int slot, int64_t start, int64_t end, double beats)
+{
+    const auto d = project.sourceDataForSlot(slot);
+    if (d == nullptr || end <= start || beats <= 0.0) return false;
+    const double bpm = tempoOfPiece((double) (end - start) / d->sampleRate, beats);
+    if (bpm < 20.0 || bpm > 400.0)
+    {
+        setStatus("This piece as " + beatsLabel(beats) + " would be " + juce::String(bpm, 1) + " BPM - choose another length");
+        return false;
+    }
+    project.edit("Source BPM", [&](ProjectState& s)
+    {
+        s.sources[(size_t) slot].bpmOverride = bpm;
+        s.sources[(size_t) slot].originOverride = (double) start / d->sampleRate;
+    });
+    const auto& st = project.state();
+    juce::String msg = "SRC " + juce::String(slot + 1) + " = " + juce::String(bpm, 2) + " BPM (this piece is " + beatsLabel(beats) + ")";
+    if (st.settings.sync == SyncMode::Off) msg << ".  SYNC is OFF: pads keep that tempo";
+    else msg << ": every pad of it now plays at " << juce::String(st.settings.bpm, 1) << " BPM";
+    setStatus(msg);
+    return true;
 }
 
 void HPSamplerProcessor::clearPad(int pad)

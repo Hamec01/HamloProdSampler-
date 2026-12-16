@@ -611,6 +611,50 @@ void testPadSpeed()
     CHECK(std::abs(back.pads[0].s.speed - 0.5f) < 1e-4f, "speed is saved");
 }
 
+void testPadFit()
+{
+    // the reported case: 12.173 s of a source without a reliable tempo, project at 86 BPM -> exactly 4 bars
+    const double sr = 48000.0;
+    const int64_t a = 24000, z = a + (int64_t) std::llround(12.173 * sr);
+    Project pr;
+    auto d = std::make_shared<SourceData>();
+    d->id = "s"; d->sampleRate = sr; d->numFrames = (int64_t) (14.0 * sr);
+    d->audio = sine(440.0, 14.0, sr);
+    pr.edit("x", [&](ProjectState& s)
+    {
+        s.settings.bpm = 86.0;
+        s.sources[0].id = "s";
+        auto& p = s.pads[0];
+        p.assigned = true; p.src = 0; p.start = a; p.end = z;
+        p.s.fitBeats = 16.0; p.s.speed = 3.0f;
+    });
+    pr.setSourceData(d);
+    auto frames = [&](PadSyncInfo* info = nullptr) { const auto s = PadRenderer::render(PadRenderer::makeJob(pr, 0, 44100.0, info)); return s ? s->audio.getNumSamples() : 0; };
+    auto hz = [&] { const auto s = PadRenderer::render(PadRenderer::makeJob(pr, 0, 44100.0)); return s ? estimateHz(s->audio, 44100.0) : 0.0; };
+    auto want = [](double beats, double bpm) { return beats * 60.0 / bpm * 44100.0; };
+    PadSyncInfo info;
+    CHECK(std::abs(frames(&info) - want(16, 86)) <= 3, "fit: 12.173 s lasts exactly 4 bars at 86 BPM, source tempo unknown");
+    CHECK(info.fitBeats == 16.0 && std::abs(info.outputSeconds * 86.0 / 60.0 - 16.0) < 1e-6 && info.userSpeed == 1.0, "fit: info");
+    CHECK(std::abs(hz() - 440.0) < 8.0, "fit (STRETCH): pitch kept");
+    pr.edit("x", [](ProjectState& s) { s.settings.bpm = 100.0; s.pads[0].start += 20000; s.sources[0].bpmOverride = 77.0; });
+    CHECK(std::abs(frames() - want(16, 100)) <= 3, "fit: the length stays after the tempo, the edges and SRC BPM change");
+    pr.edit("x", [](ProjectState& s) { s.pads[0].s.sync = (int) SyncMode::Off; });
+    CHECK(std::abs(frames() - want(16, 100)) <= 3, "fit works with SYNC OFF");
+    pr.edit("x", [](ProjectState& s) { s.pads[0].s.sync = (int) SyncMode::Repitch; });
+    const double ratio = PadRenderer::makeJob(pr, 0, 44100.0).speed;
+    CHECK(std::abs(frames() - want(16, 100)) <= 3 && std::abs(hz() - 440.0 * ratio) < 8.0, "fit (REPITCH): the pitch moves with the length");
+    pr.edit("x", [](ProjectState& s) { s.pads[0].s.pitch = 5.0f; });
+    CHECK(std::abs(frames(&info) - want(16, 100)) <= 3 && std::abs(hz() - 440.0 * ratio * std::pow(2.0, 5.0 / 12.0)) < 12.0, "fit (REPITCH) + PITCH: the length stays");
+    CHECK(info.sync == SyncMode::Repitch, "fit: the mode shown is the pad's");
+    pr.edit("x", [](ProjectState& s) { s.pads[0].s.sync = -1; s.pads[0].s.pitch = 0; s.pads[0].s.fitBeats = 64.0; });
+    CHECK(!PadRenderer::makeJob(pr, 0, 44100.0).shareable(), "fit: a long fitted pad is not cut from a render of the whole source");
+    ProjectState back; juce::String err;
+    Serialization::fromJson(Serialization::toJson(pr.state()), back, err);
+    CHECK(back.pads[0].s.fitBeats == 64.0 && back.pads[1].s.fitBeats == 0.0, "fit is saved");
+    CHECK(nearestFitBeats(17.45) == 16.0 && nearestFitBeats(3.1) == 4.0 && nearestFitBeats(0.0) == 4.0, "nearest musical length");
+    CHECK(beatsLabel(16) == "4 BARS" && beatsLabel(4) == "1 BAR" && beatsLabel(1) == "1 BEAT" && beatsLabel(0.5) == "1/2 BEAT" && beatsLabel(6) == "6 BEATS", "length labels");
+}
+
 void testLiveBridge()
 {
     using namespace hpbridge;
@@ -1337,6 +1381,7 @@ int main(int argc, char** argv)
     testRendererSync();
     testKeyTranspose();
     testPadSpeed();
+    testPadFit();
     testAnalysisAndChop();
     testPersistenceAndBridge();
     testContextFeatures();

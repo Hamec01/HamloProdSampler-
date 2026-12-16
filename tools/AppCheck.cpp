@@ -407,6 +407,73 @@ int main(int argc, char** argv)
         proc->stop(); blocks(4);
         proc->ui.editBank = -1;
     }
+    // FIT: a piece without a known tempo lasts whole bars; then the tempo of the whole sample from the same piece
+    {
+        const auto sd3 = proc->project.sourceDataForSlot(0);
+        const double sr = sd3->sampleRate;
+        proc->clearBank(0);
+        proc->project.edit("fit case", [](ProjectState& s)
+        {
+            s.events.clear();
+            s.settings.followHostTempo = false; s.settings.bpm = 86.0; s.settings.sync = SyncMode::Stretch; s.settings.patternBars = 8;
+            s.sources[0].bpmOverride = 0.0; s.sources[0].originOverride = -1.0;
+        });
+        proc->ui.view = 0; proc->ui.bank = 0; proc->ui.selectedPad = 0; proc->ui.editingPad = -1; proc->ui.inspectorOpen = false; proc->ui.hearFitted = false;
+        ed.reset(); ed.reset(proc->createEditor()); ed->setSize(1440, 880);
+        sv = findChild<SourceView>(*ed);
+        auto& fv = proc->ui.src[0];
+        const double secs = std::min(12.173, (double) sd3->numFrames / sr * 0.8);
+        fv.candidates.clear(); fv.selStart = (int64_t) (0.2 * sr); fv.selEnd = fv.selStart + (int64_t) (secs * sr);
+        fv.viewStart = 0; fv.viewLen = std::min((double) sd3->numFrames, secs * sr * 1.5);
+        sv->refresh();
+        shot("fit_before.png");
+        const double want = sv->suggestedFit();
+        auto* fit = button("FIT ");
+        CHECK(fit != nullptr && fit->getButtonText() == "FIT " + beatsLabel(want), "FIT offers the nearest length");
+        if (fit) fit->onClick();
+        const auto& pads = proc->project.state().pads;
+        CHECK(pads[0].assigned && pads[0].s.fitBeats == want && proc->ui.editingPad == 0, "FIT puts the selection on a pad, fitted, and edits it");
+        auto seconds = [&](double beats) { return beats * 60.0 / 86.0; };
+        auto settle = [&] { for (int i = 0; i < 200; ++i) { pump(20); if (!proc->isPadRendering(0)) break; } blocks(4); };
+        settle();
+        CHECK(std::abs(proc->padSoundSeconds(0) - seconds(want)) < 0.0002, "the pad sounds exactly that long");
+        shot("fit_pad.png");
+        if (auto* menu = button("v")) // there are two: the one next to FIT follows it
+        {
+            for (auto* c : sv->getChildren())
+                if (auto* t = dynamic_cast<juce::TextButton*>(c)) if (t->getButtonText() == "v" && t->getY() == fit->getY()) menu = t;
+            menu->onClick(); pump(300);
+            for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
+            {
+                auto* c = juce::Desktop::getInstance().getComponent(i);
+                auto f = out.getChildFile("fit_menu.png"); f.deleteFile();
+                juce::FileOutputStream os(f);
+                juce::PNGImageFormat().writeImageToStream(c->createComponentSnapshot(c->getLocalBounds(), true, 1.0f), os);
+            }
+            CHECK(juce::PopupMenu::dismissAllActiveMenus(), "FIT menu opens");
+            pump(100);
+        }
+        proc->project.edit("note", [&](ProjectState& s) { PatternEvent e; e.id = newId(); e.pad = 0; e.length = (int64_t) (want * 1.047 * kPPQ); s.events.push_back(e); });
+        proc->setPadsFit({ 0 }, want);
+        CHECK(proc->project.state().events[0].length == (int64_t) (want * kPPQ), "its note in MAIN gets the length");
+        proc->project.edit("trim", [&](ProjectState& s) { s.pads[0].end -= (int64_t) (0.1 * sr); });
+        settle();
+        CHECK(std::abs(proc->padSoundSeconds(0) - seconds(want)) < 0.0002, "trimmed: still that long");
+        proc->ui.inspectorOpen = true; proc->ui.view = -1; ed.reset(); ed.reset(proc->createEditor()); ed->setSize(1440, 880);
+        shot("fit_main.png");
+        proc->ui.view = 0; ed.reset(); ed.reset(proc->createEditor()); ed->setSize(1440, 880);
+        proc->setPadsFit({ 0 }, 0.0);
+        const auto s0 = pads[0].start, e0 = pads[0].end;
+        const double bpmWant = want * 60.0 / ((double) (e0 - s0) / sr);
+        CHECK(proc->setSourceTempoFromPiece(0, s0, e0, want), "tempo from the piece");
+        const auto g = proc->gridForSource(0);
+        CHECK(!g.tentative && std::abs(g.bpm - bpmWant) < 1e-6 && std::abs(g.originFrame() - (double) s0) < 1.0, "the whole sample gets its tempo and beat 1");
+        settle();
+        CHECK(std::abs(proc->padSoundSeconds(0) - seconds(want)) < 0.0005, "with the tempo of the sample the piece lasts the same without FIT");
+        shot("fit_source_tempo.png");
+        CHECK(!proc->setSourceTempoFromPiece(0, s0, s0 + (int64_t) (0.01 * sr), 64.0), "an impossible tempo is refused");
+        ed->setSize(1100, 700); shot("fit_small.png");
+    }
     ed.reset();
     std::cout << (checks - failures) << "/" << checks << " app checks passed\n";
     return failures ? 1 : 0;

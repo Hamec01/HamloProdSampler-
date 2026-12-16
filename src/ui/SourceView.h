@@ -94,12 +94,20 @@ public:
     int  editingPad() const;
     void candidatesEdited();      // an edge was dragged: re-apply LENGTH
     void commitPadEdit();
+    // FIT: the piece (the edited pad, the pad that holds exactly the selection, else the selection on the next free pad)
+    // lasts a musical length; its menu also takes the tempo of the whole sample from the piece
+    int  fitPad() const;
+    double suggestedFit() const;
+    void applyFit(double beats);  // 0 = off
     void endPadEdit();
 
 private:
     void timerCallback() override;
     void updateHeader();
     void showBpmMenu();
+    void showFitMenu();
+    void updateFitButton();
+    void askBars(const juce::String& title, const juce::String& text, std::function<void(double beats)> done);
     void showKeyMenu();
     void runChopTool(bool again = false); // again: FIND clicked (FIND SPOTS brings other spots each time)
     void chopParamChanged();      // live: the candidates follow the tool's settings
@@ -170,6 +178,7 @@ private:
     juce::TextButton sMinus { "<" }, sPlus { ">" }, eMinus { "<" }, ePlus { ">" };
     juce::ComboBox snapBox;
     juce::TextButton zoomSelBtn { "ZOOM SEL" }, zoomAllBtn { "ALL" }, loopBtn { "LOOP" }, autoBtn { "AUTO PLAY" };
+    juce::TextButton fitBtn { "FIT" }, fitMenuBtn { "v" };
     juce::TextButton doneEditBtn { "DONE" }, playPadBtn { "PLAY PAD" };
     juce::Label editBanner;
     juce::TextButton assignBtn { "-> NEXT PAD  [Enter]" }, assignModeBtn { "ASSIGN TO..." };

@@ -65,6 +65,7 @@ struct PadSettings
     int   sync       = -1;   // -1 = project default, else SyncMode
     bool  followKey  = true; // auto-transpose to project key (when both keys are known)
     float speed      = 1.0f; // user speed: 2 = twice as fast (STRETCH/OFF keep pitch, REPITCH changes it)
+    double fitBeats  = 0.0;  // FIT: > 0 = the pad always lasts exactly this many project beats (instead of speed and tempo sync)
     float pitch      = 0.0f; // user transpose, semitones
     float fine       = 0.0f; // cents
     float gainDb     = 0.0f;
@@ -208,6 +209,11 @@ double     effectiveSourceOrigin(const SourceSlot& slot, const SourceData* data)
 MusicalKey effectiveSourceKey(const SourceSlot& slot, const SourceData* data);
 PlayMode   effectivePlayMode(const Pad& pad, const ProjectSettings& s);
 SyncMode   effectiveSync(const Pad& pad, const ProjectSettings& s);
+
+inline constexpr double kMaxFitBeats = 256.0;
+inline constexpr double kFitBeats[] = { 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 64.0 }; // what the FIT menus offer
+juce::String beatsLabel(double beats);    // "4 BARS", "1 BAR", "2 BEATS", "1/2 BEAT"
+double       nearestFitBeats(double beats); // the musical length (1/4 beat .. 64 bars, powers of two) closest to it
 
 juce::String newId();
 

@@ -155,14 +155,15 @@ void PadButton::paint(juce::Graphics& g)
         }
         g.setColour(theme::text.withAlpha(0.85f));
         g.setFont(theme::ui(11.0f));
-        g.drawFittedText(p.name, inner.removeFromTop(knobsShown() ? 14 : 28), juce::Justification::topLeft, knobsShown() ? 1 : 2, 0.8f);
+        const auto fitText = p.s.fitBeats > 0.0 ? (knobsShown() ? "  = " : "\n= ") + beatsLabel(p.s.fitBeats) : juce::String(); // FIT: always visible
+        g.drawFittedText(p.name + fitText, inner.removeFromTop(knobsShown() ? 14 : 28), juce::Justification::topLeft, knobsShown() ? 1 : 2, 0.8f);
 
         // badges: mode, repeat, cut group, loop, reverse
         const auto mode = effectivePlayMode(p, st.settings);
         juce::StringArray badges;
         badges.add(mode == PlayMode::Gate ? "GATE" : mode == PlayMode::OneShot ? "1SHOT" : "TGL");
         if (p.s.repeat == RepeatMode::Layer) badges.add("LYR");
-        if (std::abs(p.s.speed - 1.0f) > 0.005f) badges.add("x" + juce::String(p.s.speed, p.s.speed < 1.0f ? 2 : 1));
+        if (p.s.fitBeats <= 0.0 && std::abs(p.s.speed - 1.0f) > 0.005f) badges.add("x" + juce::String(p.s.speed, p.s.speed < 1.0f ? 2 : 1));
         if (p.s.loop) badges.add("LOOP");
         if (p.s.reverse) badges.add("REV");
         auto br = inner.removeFromBottom(14);
@@ -621,7 +622,7 @@ void PadGrid::showPadMenu(int pad, juce::Component* target)
     const auto& p = st.pads[(size_t) pad];
     proc.ui.selectedPad = pad;
     refresh();
-    juce::PopupMenu m, mode, cut, rep;
+    juce::PopupMenu m, mode, cut, rep, fit;
     const bool a = p.assigned;
     m.addItem(1, "Edit pad...", a);
     m.addItem(2, "Locate in source", a);
@@ -636,6 +637,9 @@ void PadGrid::showPadMenu(int pad, juce::Component* target)
     cut.addItem(30, "Off", true, p.s.chokeGroup == 0);
     for (int i = 1; i <= kMaxChokeGroups; ++i) cut.addItem(30 + i, "Group " + juce::String(i), true, p.s.chokeGroup == i);
     m.addSubMenu("Cut group (choke)", cut, a);
+    fit.addItem(60, "Off", true, p.s.fitBeats <= 0.0);
+    for (int i = 0; i < (int) std::size(kFitBeats); ++i) fit.addItem(61 + i, beatsLabel(kFitBeats[i]), true, std::abs(p.s.fitBeats - kFitBeats[i]) < 1.0e-6);
+    m.addSubMenu(p.s.fitBeats > 0.0 ? "Fit length (" + beatsLabel(p.s.fitBeats) + ")" : juce::String("Fit length to"), fit, a);
     m.addItem(9, "Play to the end of the sample", a, proc.padPlaysToEnd(pad));
     m.addItem(3, "Loop", a, p.s.loop);
     m.addItem(4, "Reverse", a, p.s.reverse);
@@ -660,6 +664,7 @@ void PadGrid::showPadMenu(int pad, juce::Component* target)
         else if (r == 3) set("Loop", [](PadSettings& s) { s.loop = !s.loop; });
         else if (r == 4) set("Reverse", [](PadSettings& s) { s.reverse = !s.reverse; });
         else if (r == 9) proc.togglePadToEnd(pad);
+        else if (r >= 60 && r <= 60 + (int) std::size(kFitBeats)) proc.setPadsFit({ pad }, r == 60 ? 0.0 : kFitBeats[r - 61]);
         else if (r == 40) proc.toggleLock(pad);
         else if (r == 5) proc.copyPad(pad);
         else if (r == 6) proc.pastePad(pad);

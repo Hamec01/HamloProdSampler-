@@ -25,6 +25,7 @@ struct PadRenderJob
     double timeRatio = 1.0;   // output duration / input duration (Stretch)
     double speed = 1.0;       // playback-rate factor (Repitch)
     float transpose = 0.0f;   // semitones incl. fine and key follow (Off / Stretch)
+    bool fitted = false;      // FIT: the ratio belongs to this pad alone, so a render of the whole source would serve nobody else
     bool shareable() const;   // long sound: one render of the source serves all pads with the same settings
     uint64_t key() const;
 };
@@ -36,6 +37,7 @@ struct PadSyncInfo
     bool   tempoKnown = false;
     double sourceBpm = 0.0;
     double userSpeed = 1.0;
+    double fitBeats = 0.0;    // > 0: FIT decides the length, not the tempo of the source
     double timeRatio = 1.0;
     int    keyShift = 0;      // automatic key-follow semitones
     float  totalTranspose = 0.0f;

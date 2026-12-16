@@ -2,6 +2,25 @@
 
 namespace hps
 {
+juce::String beatsLabel(double beats)
+{
+    if (beats >= 3.999 && std::abs(beats / 4.0 - std::round(beats / 4.0)) < 1.0e-6)
+    {
+        const int bars = juce::roundToInt(beats / 4.0);
+        return juce::String(bars) + (bars == 1 ? " BAR" : " BARS");
+    }
+    if (std::abs(beats - 0.25) < 1.0e-6) return "1/4 BEAT";
+    if (std::abs(beats - 0.5) < 1.0e-6) return "1/2 BEAT";
+    if (std::abs(beats - std::round(beats)) < 1.0e-6) return juce::String(juce::roundToInt(beats)) + (beats < 1.5 ? " BEAT" : " BEATS");
+    return juce::String(beats, 2) + " BEATS";
+}
+
+double nearestFitBeats(double beats)
+{
+    if (beats <= 0.0) return 4.0;
+    return juce::jlimit(0.25, kMaxFitBeats, std::exp2(std::round(std::log2(beats))));
+}
+
 double effectiveSourceBpm(const SourceSlot& slot, const SourceData* data)
 {
     if (slot.bpmOverride > 20.0) return slot.bpmOverride;

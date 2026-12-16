@@ -159,11 +159,31 @@ PadRenderJob PadRenderer::makeJob(const Project& project, int pad, double target
             break;
     }
 
+    const SyncMode mode = job.sync;
+    const bool fitted = p.s.fitBeats > 0.0;
+    if (fitted) // the length is given: it follows the project tempo and the edges of the pad, SRC BPM is not needed
+    {
+        const double want = p.s.fitBeats * 60.0 / projBpm, have = (double) (job.end - job.start) / job.sourceRate;
+        const double ratio = juce::jlimit(0.125, 8.0, want / have);
+        job.fitted = true;
+        job.timeRatio = ratio;
+        if (mode == SyncMode::Repitch)
+        {
+            job.speed = 1.0 / ratio;
+            if (std::abs(user) > 1.0e-3f) // PITCH on top must not change the length
+            {
+                job.sync = SyncMode::Stretch;
+                job.transpose = (float) (-12.0 * std::log2(ratio)) + user;
+            }
+        }
+    }
+
     if (info != nullptr)
     {
-        info->sync = job.sync;
+        info->sync = mode;
+        info->fitBeats = fitted ? p.s.fitBeats : 0.0;
         info->tempoKnown = tempoKnown;
-        info->userSpeed = userSpeed;
+        info->userSpeed = fitted ? 1.0 : userSpeed;
         info->sourceBpm = srcBpm;
         info->timeRatio = job.sync == SyncMode::Repitch ? 1.0 / job.speed : job.timeRatio;
         info->keyShift = keyShift;
@@ -215,7 +235,7 @@ std::unique_ptr<PadSound> PadRenderer::render(const PadRenderJob& job)
 
 bool PadRenderJob::shareable() const
 {
-    if (audio == nullptr || end <= start) return false;
+    if (audio == nullptr || end <= start || fitted) return false;
     const double ratio = sync == SyncMode::Repitch ? 1.0 / speed : timeRatio;
     return (double) (end - start) / sourceRate * ratio > 20.0;
 }

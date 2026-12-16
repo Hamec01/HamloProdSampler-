@@ -1753,6 +1753,7 @@ bool PatternView::keyPressed(const juce::KeyPress& k)
 void PatternView::refresh()
 {
     const auto& st = proc.project.state();
+    if (proc.ui.newNoteTicks > 0) { lastLength = proc.ui.newNoteTicks; proc.ui.newNoteTicks = 0; }
     midiBtn.setButtonText(proc.ui.mainMidiMelody ? "MELODY MIDI" : "PAD MIDI");
     midiBtn.setTooltip(proc.ui.mainMidiMelody
         ? "Drag MAIN's melody into an instrument: recognised BASS / VOX / INST notes in your arranged pad order, tempo and pitch. Split SRC stems first. Click = save as. Right-click = MIDI mode."

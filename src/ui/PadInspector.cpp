@@ -113,38 +113,35 @@ PadInspector::PadInspector(HPSamplerProcessor& p) : proc(p)
         juce::Timer::callAfterDelay(400, [safe, pad] { if (safe) safe->proc.releasePad(pad, Engine::kAuditionPointer | 7); });
     };
     // PITCH & TIME (speed first: the most used control)
-    addSlider("PITCH & TIME", "Speed", 0.25, 4.0, 0.01, " x", [](const PadSettings& s) { return s.speed; }, [](PadSettings& s, float v) { s.speed = v; }, 1.0);
-    auto setSpeed = [this](float v) { edit("Speed", [v](PadSettings& s) { s.speed = juce::jlimit(0.125f, 8.0f, v); }); };
+    addSlider("PITCH & TIME", "Speed", 0.25, 4.0, 0.01, " x", [](const PadSettings& s) { return s.speed; }, [](PadSettings& s, float v) { s.speed = v; s.fitBeats = 0.0; }, 1.0); // a speed of its own ends FIT
+    auto setSpeed = [this](float v, double fitFactor)
+    {
+        edit("Speed", [v, fitFactor](PadSettings& s)
+        {
+            if (s.fitBeats > 0.0 && fitFactor > 0.0) s.fitBeats = juce::jlimit(0.125, kMaxFitBeats, s.fitBeats * fitFactor); // fitted: twice / half as long
+            else { s.speed = juce::jlimit(0.125f, 8.0f, v); s.fitBeats = 0.0; }
+        });
+    };
     for (auto* b : { &half, &normal, &dbl }) b->setWantsKeyboardFocus(false);
     half.setTooltip("Half speed (STRETCH / OFF keep the pitch, REPITCH goes an octave down)");
     dbl.setTooltip("Double speed");
-    half.onClick = [this, setSpeed] { setSpeed(proc.project.state().pads[(size_t) proc.editRefPad()].s.speed * 0.5f); };
-    normal.onClick = [setSpeed] { setSpeed(1.0f); };
-    dbl.onClick = [this, setSpeed] { setSpeed(proc.project.state().pads[(size_t) proc.editRefPad()].s.speed * 2.0f); };
+    half.onClick = [this, setSpeed] { setSpeed(proc.project.state().pads[(size_t) proc.editRefPad()].s.speed * 0.5f, 2.0); };
+    normal.onClick = [setSpeed] { setSpeed(1.0f, 0.0); };
+    dbl.onClick = [this, setSpeed] { setSpeed(proc.project.state().pads[(size_t) proc.editRefPad()].s.speed * 2.0f, 0.5); };
     auto* speedRow = extras.add(new Pair(&half, &normal, &dbl, &fitBox));
     content.addAndMakeVisible(speedRow);
     rows.push_back({ "PITCH & TIME", nullptr, speedRow, 28 });
     fitBox.setTextWhenNothingSelected("FIT TO...");
-    fitBox.setTooltip("Set the speed so the pad lasts exactly this long at the project tempo");
-    const juce::StringArray fits { "1/4 beat", "1/2 beat", "1 beat", "2 beats", "1 bar", "2 bars", "4 bars" };
-    for (int i = 0; i < fits.size(); ++i) fitBox.addItem(fits[i], i + 1);
+    fitBox.setTooltip("FIT: the pad always lasts exactly this long at the project tempo, also after its edges or the tempo change. "
+                      "The source BPM is not needed. Moving Speed ends it.");
+    fitBox.addItem("FIT OFF", 1);
+    for (int i = 0; i < (int) std::size(kFitBeats); ++i) fitBox.addItem(beatsLabel(kFitBeats[i]), i + 2);
     fitBox.onChange = [this]
     {
         const int id = fitBox.getSelectedId();
         if (id <= 0 || updating) return;
-        static const double beats[] = { 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0 };
-        const double target = beats[id - 1] * 60.0 / proc.project.state().settings.bpm;
-        std::array<double, kNumPads> base {}; // length at speed 1: every pad gets its own speed
-        for (int i : proc.editTargets())
-        {
-            const auto info = proc.padSyncInfo(i);
-            base[(size_t) i] = info.outputSeconds * info.userSpeed;
-        }
-        proc.editPads("Fit", [&](PadSettings& s, int i)
-        {
-            if (base[(size_t) i] > 0.0 && target > 0.0) s.speed = juce::jlimit(0.125f, 8.0f, (float) (base[(size_t) i] / target));
-        });
-        fitBox.setSelectedId(0, juce::dontSendNotification);
+        proc.setPadsFit(proc.editTargets(), id == 1 ? 0.0 : kFitBeats[id - 2]);
+        refresh();
     };
     addCombo("PITCH & TIME", "Sync", { "Project default", "Off (as recorded)", "Repitch (vintage)", "Stretch (independent)" },
              [](const PadSettings& s) { return s.sync + 2; }, [](PadSettings& s, int id) { s.sync = id - 2; });
@@ -156,7 +153,7 @@ PadInspector::PadInspector(HPSamplerProcessor& p) : proc(p)
     syncInfo.setJustificationType(juce::Justification::topLeft);
     addRow("PITCH & TIME", "", syncInfo, 80);
     addRow("PITCH & TIME", "", resetPitch, 26);
-    resetPitch.onClick = [this] { edit("Reset pitch", [](PadSettings& s) { s.speed = 1; s.pitch = 0; s.fine = 0; s.sync = -1; s.followKey = true; }); };
+    resetPitch.onClick = [this] { edit("Reset pitch", [](PadSettings& s) { s.speed = 1; s.fitBeats = 0; s.pitch = 0; s.fine = 0; s.sync = -1; s.followKey = true; }); };
 
     // PLAY
     addCombo("PLAY", "Play mode", { "Project default", "Gate", "One shot", "Toggle" },
@@ -288,6 +285,13 @@ void PadInspector::refresh()
     header.setText(bank ? "EDIT " + proc.editScopeName() : "PAD EDIT  " + padLabel(pad) + (p.assigned ? "  " + p.name : juce::String("  (empty)")), juce::dontSendNotification);
     header.setColour(juce::Label::textColourId, bank ? theme::accent : p.assigned ? st.sources[(size_t) p.src].colour : theme::textDim);
     for (auto& u : updaters) u();
+    {
+        const bool differ = mixed([](const PadSettings& s) { return s.fitBeats; });
+        int id = 0;
+        for (int i = 0; i < (int) std::size(kFitBeats); ++i) if (!differ && std::abs(p.s.fitBeats - kFitBeats[i]) < 1.0e-6) id = i + 2;
+        fitBox.setTextWhenNothingSelected(differ ? "FIT *" : p.s.fitBeats > 0.0 ? beatsLabel(p.s.fitBeats) : juce::String("FIT TO..."));
+        fitBox.setSelectedId(id, juce::dontSendNotification);
+    }
     reverse.setToggleState(p.s.reverse, juce::dontSendNotification);
     loop.setToggleState(p.s.loop, juce::dontSendNotification);
     followKey.setToggleState(p.s.followKey, juce::dontSendNotification);
@@ -307,7 +311,9 @@ void PadInspector::refresh()
                           + "\n" + juce::String((p.end - p.start) / sr, 3) + " s of source", juce::dontSendNotification);
         const auto info = proc.padSyncInfo(pad);
         juce::String t;
-        if (info.sync == SyncMode::Off) t = "Plays as recorded" + juce::String(info.totalTranspose != 0.0f ? ", pitch " + juce::String(info.totalTranspose, 2) + " st (time kept)" : "");
+        if (info.fitBeats > 0.0)
+            t = "Fitted to " + beatsLabel(info.fitBeats) + (info.sync == SyncMode::Repitch ? "  (repitch " : "  (time x") + juce::String(info.timeRatio, 3) + ")";
+        else if (info.sync == SyncMode::Off) t = "Plays as recorded" + juce::String(info.totalTranspose != 0.0f ? ", pitch " + juce::String(info.totalTranspose, 2) + " st (time kept)" : "");
         else if (!info.tempoKnown) t = "Source BPM unknown: no time stretch (set SRC BPM to sync).";
         else
         {

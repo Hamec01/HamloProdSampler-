@@ -19,6 +19,7 @@ juce::var padSettingsToVar(const PadSettings& s)
     o->setProperty("sync", s.sync);
     o->setProperty("followKey", s.followKey);
     o->setProperty("speed", s.speed);
+    o->setProperty("fitBeats", s.fitBeats);
     o->setProperty("pitch", s.pitch);
     o->setProperty("fine", s.fine);
     o->setProperty("gainDb", s.gainDb);
@@ -57,6 +58,7 @@ PadSettings padSettingsFromVar(const juce::var& v)
     s.sync = juce::jlimit(-1, 2, get(v, "sync", s.sync));
     s.followKey = get(v, "followKey", s.followKey);
     s.speed = juce::jlimit(0.125f, 8.0f, get(v, "speed", s.speed));
+    s.fitBeats = juce::jlimit(0.0, kMaxFitBeats, get(v, "fitBeats", s.fitBeats));
     s.pitch = get(v, "pitch", s.pitch);
     s.fine = get(v, "fine", s.fine);
     s.gainDb = get(v, "gainDb", s.gainDb);

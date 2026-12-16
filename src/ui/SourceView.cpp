@@ -346,6 +346,27 @@ void WaveCanvas::paint(juce::Graphics& g)
         h.addTriangle(x0, (float) wave.getBottom(), x0 + 9, (float) wave.getBottom(), x0, (float) wave.getBottom() - 9);
         h.addTriangle(x1, (float) wave.getBottom(), x1 - 9, (float) wave.getBottom(), x1, (float) wave.getBottom() - 9);
         g.fillPath(h);
+        if (const double fb = padEdit ? st.pads[(size_t) owner.editingPad()].s.fitBeats : 0.0; fb > 0.0 && x1 - x0 > 24.0f)
+        {
+            // where the bars (short pieces: beats) of the project fall inside the fitted piece
+            const bool bars = fb >= 7.999;
+            const double parts = bars ? fb / 4.0 : fb;
+            g.setFont(theme::mono(11.0f, true));
+            const float px = (float) ((x1 - x0) / parts);
+            for (int k = 0; (double) k < parts - 1.0e-6 && px >= 6.0f; ++k)
+            {
+                const float x = x0 + px * (float) k;
+                if (x < -40.0f || x > (float) getWidth()) continue;
+                g.setColour(juce::Colours::white.withAlpha(0.85f));
+                if (k > 0) g.fillRect(juce::Rectangle<float>(x - 0.5f, (float) wave.getY(), 1.5f, (float) wave.getHeight()));
+                if (px < 22.0f) continue;
+                const auto tag = juce::Rectangle<float>(x + 3, (float) wave.getBottom() - 28, 18, 15);
+                g.setColour(theme::screen.withAlpha(0.8f));
+                g.fillRoundedRectangle(tag, 2.0f);
+                g.setColour(juce::Colours::white);
+                g.drawText(juce::String(k + 1), tag.toNearestInt(), juce::Justification::centred);
+            }
+        }
         if (x1 - x0 > 120 && !padEdit)
         {
             g.setFont(theme::ui(11.0f, true));
@@ -1081,6 +1102,14 @@ SourceView::SourceView(HPSamplerProcessor& p) : proc(p)
         proc.ui.padMode = UiState::PadMode::Assign;
         proc.setStatus("ASSIGN: click a pad to put the selection on it (Esc = cancel)");
     };
+    fitBtn.onClick = [this]
+    {
+        const int pad = fitPad();
+        applyFit(pad >= 0 && proc.project.state().pads[(size_t) pad].s.fitBeats > 0.0 ? 0.0 : suggestedFit());
+    };
+    fitMenuBtn.setTooltip("FIT: choose the length of this piece, or take the tempo of the whole sample from it");
+    fitMenuBtn.onClick = [this] { showFitMenu(); };
+    for (auto* b : { &fitBtn, &fitMenuBtn }) { b->setWantsKeyboardFocus(false); addAndMakeVisible(*b); }
     toEndBtn.setTooltip("This pad plays on to the end of the sample (again: back to its chopped length)");
     toEndBtn.onClick = [this] { if (const int pad = editingPad(); pad >= 0) { proc.togglePadToEnd(pad); refresh(); } };
     for (auto* b : { &doneEditBtn, &playPadBtn, &toEndBtn }) { b->setWantsKeyboardFocus(false); addChildComponent(*b); }
@@ -1160,7 +1189,9 @@ void SourceView::refresh()
     {
         const int pad = editingPad();
         editBanner.setText("  EDITING " + padLabel(pad) + "  " + proc.project.state().pads[(size_t) pad].name
-                           + "  -  drag the white edges, the pad follows (Undo-able)", juce::dontSendNotification);
+                           + (proc.project.state().pads[(size_t) pad].s.fitBeats > 0.0
+                                  ? "  =  " + beatsLabel(proc.project.state().pads[(size_t) pad].s.fitBeats) + "  -  drag the white edges, the length stays"
+                                  : juce::String("  -  drag the white edges, the pad follows (Undo-able)")), juce::dontSendNotification);
         editBanner.setColour(juce::Label::textColourId, proc.project.state().sources[(size_t) slot].colour);
     }
     clampView();
@@ -1218,7 +1249,7 @@ void SourceView::updateHeader()
                 inf << ", key " << (k > 0 ? "+" : "") << juce::String(k) << " st";
             }
         }
-        else if (d->analysis.ready) inf << "   |  no reliable BPM: TAP it or click SRC BPM";
+        else if (d->analysis.ready) inf << "   |  no reliable BPM: TAP it, or select a few bars and open FIT (v)";
         if (d->analysis.labelInfo.isNotEmpty()) inf << "   |  " << d->analysis.labelInfo;
     }
     info.setText(inf, juce::dontSendNotification);
@@ -1313,6 +1344,7 @@ void SourceView::selectionChanged()
 {
     const auto d = data();
     const auto& v = view();
+    updateFitButton();
     if (d == nullptr || v.selStart < 0 || v.selEnd <= v.selStart)
     {
         selInfo.setText(d ? "Drag on the wave to select. Click = play from there. Wheel = zoom." : "", juce::dontSendNotification);
@@ -1437,9 +1469,13 @@ void SourceView::resized()
 
     sMinus.setBounds(sel.removeFromLeft(24).reduced(1));
     sPlus.setBounds(sel.removeFromLeft(24).reduced(1));
-    selInfo.setBounds(sel.removeFromLeft(juce::jmin(470, sel.getWidth() / 2)).reduced(4, 0));
+    // what is right of it needs 48 (end) + 144 (FIT) + 406 (snap .. AUTO) + 270 (assign)
+    selInfo.setBounds(sel.removeFromLeft(juce::jlimit(250, 400, sel.getWidth() - 868)).reduced(4, 0));
     eMinus.setBounds(sel.removeFromLeft(24).reduced(1));
     ePlus.setBounds(sel.removeFromLeft(24).reduced(1));
+    sel.removeFromLeft(6);
+    fitBtn.setBounds(sel.removeFromLeft(114).reduced(2));
+    fitMenuBtn.setBounds(sel.removeFromLeft(24).reduced(1, 2));
     sel.removeFromLeft(6);
     assignModeBtn.setBounds(sel.removeFromRight(100).reduced(2));
     assignBtn.setBounds(sel.removeFromRight(170).reduced(2));
@@ -1807,6 +1843,104 @@ void SourceView::finishTap(bool apply)
     refresh();
 }
 
+int SourceView::fitPad() const
+{
+    if (const int pad = editingPad(); pad >= 0) return pad;
+    const auto& v = proc.ui.src[(size_t) slot];
+    if (v.selStart < 0 || v.selEnd <= v.selStart) return -1;
+    for (int i = 0; i < kNumPads; ++i)
+    {
+        const auto& p = proc.project.state().pads[(size_t) i];
+        if (p.assigned && p.src == slot && p.start == v.selStart && p.end == v.selEnd) return i;
+    }
+    return -1;
+}
+
+double SourceView::suggestedFit() const
+{
+    const auto& v = proc.ui.src[(size_t) slot];
+    return nearestFitBeats(proc.pieceBeats(slot, v.selStart, v.selEnd, fitPad()));
+}
+
+void SourceView::updateFitButton()
+{
+    const auto& v = view();
+    const bool have = data() != nullptr && v.selStart >= 0 && v.selEnd > v.selStart;
+    fitBtn.setEnabled(have);
+    fitMenuBtn.setEnabled(have);
+    const int pad = have ? fitPad() : -1;
+    const double on = pad >= 0 ? proc.project.state().pads[(size_t) pad].s.fitBeats : 0.0;
+    fitBtn.setToggleState(on > 0.0, juce::dontSendNotification);
+    fitBtn.setButtonText(!have ? juce::String("FIT") : on > 0.0 ? "= " + beatsLabel(on) : "FIT " + beatsLabel(suggestedFit()));
+    fitBtn.setTooltip(on > 0.0 ? padLabel(pad) + " always lasts " + beatsLabel(on) + " at the project tempo: drag its edges, the length stays. Click = off."
+                               : "Stretch this piece so that it lasts exactly a whole number of bars at the project tempo (SRC BPM is not needed). "
+                                 "Only this pad changes; a new selection goes on the next free pad. v = another length, or the tempo of the whole sample.");
+}
+
+void SourceView::applyFit(double beats)
+{
+    auto& v = view();
+    if (v.selStart < 0 || v.selEnd <= v.selStart) { proc.setStatus("Select a region first (drag on the waveform)"); return; }
+    int pad = fitPad();
+    if (pad < 0 && beats <= 0.0) return;
+    proc.project.beginGesture("Fit to " + beatsLabel(beats)); // pad + fit = one undo step
+    if (pad < 0) pad = proc.assignToNextEmptyPad(slot, v.selStart, v.selEnd);
+    if (pad >= 0) proc.setPadsFit({ pad }, beats);
+    proc.project.endGesture();
+    if (pad < 0) return;
+    proc.ui.selectedPad = proc.ui.editingPad = pad; // its edges can be corrected right away
+    proc.listenersChanged();
+}
+
+void SourceView::askBars(const juce::String& title, const juce::String& text, std::function<void(double)> done)
+{
+    auto* w = new juce::AlertWindow(title, text, juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor("v", "4");
+    w->addButton("OK", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    w->enterModalState(true, juce::ModalCallbackFunction::create([w, done = std::move(done), safe = juce::Component::SafePointer<SourceView>(this)](int res)
+    {
+        const double bars = w->getTextEditorContents("v").replaceCharacter(',', '.').getDoubleValue();
+        if (res == 1 && safe != nullptr && bars > 0.0) done(juce::jlimit(0.125, kMaxFitBeats, bars * 4.0));
+    }), true);
+}
+
+void SourceView::showFitMenu()
+{
+    const auto d = data();
+    const auto v = view();
+    if (d == nullptr || v.selStart < 0 || v.selEnd <= v.selStart) return;
+    const int pad = fitPad();
+    const double on = pad >= 0 ? proc.project.state().pads[(size_t) pad].s.fitBeats : 0.0;
+    const double seconds = (double) (v.selEnd - v.selStart) / d->sampleRate, best = suggestedFit();
+    juce::PopupMenu m;
+    m.addSectionHeader("ONLY THIS PIECE: stretch it to");
+    for (int i = 0; i < (int) std::size(kFitBeats); ++i)
+        m.addItem(10 + i, beatsLabel(kFitBeats[i]) + (std::abs(kFitBeats[i] - best) < 1.0e-6 ? "   (nearest)" : ""), true, std::abs(on - kFitBeats[i]) < 1.0e-6);
+    m.addItem(2, "Other length...");
+    m.addItem(1, "Off (its own length)", on > 0.0);
+    m.addSectionHeader("WHOLE SAMPLE: take its tempo from this piece");
+    int shown = 0;
+    for (int i = 0; i < (int) std::size(kFitBeats); ++i)
+    {
+        const double bpm = HPSamplerProcessor::tempoOfPiece(seconds, kFitBeats[i]);
+        if (bpm < 40.0 || bpm > 250.0) continue; // lengths that make no musical sense for this piece
+        m.addItem(40 + i, "It is " + beatsLabel(kFitBeats[i]) + "  ->  SRC BPM " + juce::String(bpm, 1));
+        ++shown;
+    }
+    m.addItem(3, shown > 0 ? "It is another length..." : "It is ... bars");
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fitMenuBtn), [this, v](int r)
+    {
+        if (r == 0) return;
+        auto whole = [this, v](double beats) { proc.setSourceTempoFromPiece(slot, v.selStart, v.selEnd, beats); };
+        if (r == 1) applyFit(0.0);
+        else if (r == 2) askBars("Fit this piece", "How many bars should it last? (0.25 = one beat)", [this](double beats) { applyFit(beats); });
+        else if (r == 3) askBars("Tempo of the whole sample", "How many bars is this piece? (0.25 = one beat)", whole);
+        else if (r >= 40) whole(kFitBeats[r - 40]);
+        else applyFit(kFitBeats[r - 10]);
+    });
+}
+
 void SourceView::showBpmMenu()
 {
     const auto d = data();
@@ -1823,6 +1957,8 @@ void SourceView::showBpmMenu()
     }
     m.addItem(5, "From selection: it is 1 bar", view().selEnd > view().selStart);
     m.addItem(6, "From selection: it is 2 bars", view().selEnd > view().selStart);
+    m.addItem(11, "From selection: it is 4 bars", view().selEnd > view().selStart);
+    m.addItem(12, "From selection: it is 8 bars", view().selEnd > view().selStart);
     m.addItem(7, "From selection: it is 4 beats... (custom)", view().selEnd > view().selStart);
     m.addSeparator();
     m.addItem(8, "Reset to analysis", s.bpmOverride > 0 || s.originOverride >= 0);
@@ -1860,8 +1996,8 @@ void SourceView::showBpmMenu()
         else if (r == 2) setBpm(d->analysis.bpm);
         else if (r == 3) setBpm(d->analysis.bpm * 2.0);
         else if (r == 4) setBpm(d->analysis.bpm / 2.0);
-        else if (r == 5 && selSec > 0.05) setBpm(240.0 / selSec, selStartSec);
-        else if (r == 6 && selSec > 0.05) setBpm(480.0 / selSec, selStartSec);
+        else if (r == 5 || r == 6 || r == 11 || r == 12)
+            proc.setSourceTempoFromPiece(slot, v.selStart, v.selEnd, r == 5 ? 4.0 : r == 6 ? 8.0 : r == 11 ? 16.0 : 32.0);
         else if (r == 8) proc.project.edit("Reset source BPM", [&](ProjectState& st) { st.sources[(size_t) slot].bpmOverride = 0; st.sources[(size_t) slot].originOverride = -1; });
         else if (r == 9) proc.project.edit("Set beat 1", [&](ProjectState& st) { st.sources[(size_t) slot].originOverride = selStartSec; });
     });
