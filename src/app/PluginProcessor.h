@@ -23,6 +23,7 @@ struct UiState
     int selectedPad = 0;
     int editBank = -1;                  // >= 0: PAD EDIT and the pad strip change every pad of this bank
     int editingPad = -1;                // pad whose range is being edited on its source wave
+    std::vector<int> padSel;            // Shift+click: pads picked together; their right-click menu, the pad strip and PAD EDIT change all of them
     enum class PadMode { Perform, Edit, Assign, Cut } padMode = PadMode::Perform;
     int cutPaint = 1;                   // PadMode::Cut: the group that clicked pads join
     bool inspectorOpen = false;
@@ -110,13 +111,21 @@ public:
     // pads
     void assignToPad(int pad, int slot, int64_t start, int64_t end, const juce::String& name = {});
     int  assignToNextEmptyPad(int slot, int64_t start, int64_t end);
+    // C while a source plays: a pad starts at the playhead, on the next empty pad (same as hitting an empty pad). Returns the pad, -1 = none
+    int  markNextEmptyPad(int slot, double frame);
     int  mapCandidatesToEmptyPads(int slot, const std::vector<ChopCandidate>& c, int fromPad, bool replace = false);
     // AUTO -> PADS: the chops go on the pads of `bank` in order, replacing them; locked pads are skipped and kept.
     // Unlocked pads of the bank left over that hold this source are cleared (the previous auto round). Returns pads filled.
     int  autoMapCandidates(int slot, const std::vector<ChopCandidate>& c, int bank, int& skippedLocked);
     void toggleLock(int pad);
     // What PAD EDIT changes: the selected pad, or all assigned pads of ui.editBank. The last change wins, per parameter.
-    std::vector<int> editTargets() const;
+    std::vector<int> editTargets() const; // ... or the picked pads (ui.padSel)
+    bool editIsGroup() const { return ui.editBank >= 0 || ui.padSel.size() >= 2; }
+    bool isPadPicked(int pad) const { return std::find(ui.padSel.begin(), ui.padSel.end(), pad) != ui.padSel.end(); }
+    void togglePadPick(int pad);        // Shift+click on a pad: in / out of the pick (pads with a sample only)
+    void clearPadPick();
+    int  clearPads(const std::vector<int>& pads); // one undo step, locked pads stay; returns pads cleared
+    void setPadsLocked(const std::vector<int>& pads, bool locked);
     int editRefPad() const;             // the pad whose values are shown
     juce::String editScopeName() const;
     void editPads(const juce::String& label, const std::function<void(PadSettings&, int pad)>& fn);
@@ -130,7 +139,18 @@ public:
     // covered the whole sound (or reach past the new one) get the new length. One undo step.
     void setPadsFit(const std::vector<int>& pads, double beats);
     // The other way round: "this piece is `beats` long" gives the tempo (and beat 1) of the whole source.
+    // Both edges first move onto the attack next to them (attackPiece), so the grid runs through the hits.
     bool setSourceTempoFromPiece(int slot, int64_t start, int64_t end, double beats);
+    void attackPiece(int slot, int64_t& start, int64_t& end) const; // edges onto the nearest attack (40 ms at most)
+    // The piece a pad stands for: its range, but a pad that plays to the end of the file ends where the next pad
+    // of that source starts (as the wave shows it)
+    int64_t padPieceEnd(int pad) const;
+    struct TempoChoice { double beats, bpm; };
+    std::vector<TempoChoice> padTempoChoices(int pad) const; // "this pad is 1 beat / 1 bar ..." -> SRC BPM, musical ones only
+    bool setSourceTempoFromPad(int pad, double beats);
+    bool setBeatOneAtPad(int pad);       // beat 1 of its source = the pad's attack (tempo unchanged)
+    // The pads start at their first sound: silence (and room noise far below the hit) before it goes. One undo step.
+    int  trimPadSilence(const std::vector<int>& pads);
     static double tempoOfPiece(double seconds, double beats) { return seconds > 0.0 ? 60.0 * beats / seconds : 0.0; }
     double pieceBeats(int slot, int64_t start, int64_t end, int pad = -1) const; // project beats it lasts without FIT
     void listenersChanged() { listeners.call([](Listener& l) { l.projectChanged(); }); } // redraw after a UiState change

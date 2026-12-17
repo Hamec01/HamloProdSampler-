@@ -1,4 +1,5 @@
 #include "ui/SourceView.h"
+#include "ui/PadTempoMenu.h"
 
 namespace hps
 {
@@ -435,7 +436,11 @@ void WaveCanvas::paint(juce::Graphics& g)
     {
         const auto gr = owner.grid();
         juce::String tag;
-        if (gr.tentative) tag << "GRID ~" << juce::String(gr.bpm, 1) << " BPM  -  a guess, not used for tempo fit: TAP or SRC BPM";
+        if (gr.tentative)
+        {
+            tag << "GRID ~" << juce::String(gr.bpm, 1) << " BPM  -  a guess, not used for tempo fit: TAP or SRC BPM";
+            if (!d->analysis.otherTempos.empty()) tag << " (also heard " << juce::String(d->analysis.otherTempos.front().bpm, 1) << ")";
+        }
         else if (gr.valid())
         {
             const double proj = st.settings.bpm;
@@ -537,16 +542,7 @@ bool WaveCanvas::padIsToEnd(int pad) const
 
 double WaveCanvas::padShownEnd(int pad) const
 {
-    const auto& st = owner.proc.project.state();
-    const auto& p = st.pads[(size_t) pad];
-    if (!padIsToEnd(pad)) return (double) p.end;
-    int64_t e = p.end;
-    for (int i = 0; i < kNumPads; ++i)
-    {
-        const auto& o = st.pads[(size_t) i];
-        if (i != pad && o.assigned && o.src == p.src && o.start > p.start) e = std::min(e, o.start);
-    }
-    return (double) e;
+    return padIsToEnd(pad) ? (double) owner.proc.padPieceEnd(pad) : (double) owner.proc.project.state().pads[(size_t) pad].end;
 }
 
 int WaveCanvas::toEndLineAt(juce::Point<int> p) const
@@ -903,7 +899,7 @@ SourceView::SourceView(HPSamplerProcessor& p) : proc(p)
     addAndMakeVisible(stemStrip);
     for (auto* b : std::initializer_list<juce::TextButton*> { &loadBtn, &clearBtn, &anchorBtn, &bpmBtn, &keyBtn, &halfBtn, &doubleBtn, &waveBtn, &splitBtn, &midiBtn,
                      &runBtn, &autoMapBtn, &mapBtn, &acceptBtn, &clearCandBtn, &sMinus, &sPlus, &eMinus, &ePlus, &zoomSelBtn, &zoomAllBtn,
-                     &loopBtn, &autoBtn, &assignBtn, &assignModeBtn, &tapBtn, &gridBtn, &hearBtn, &cutBtn, &mapMenuBtn })
+                     &loopBtn, &autoBtn, &assignBtn, &assignModeBtn, &tapBtn, &gridBtn, &hearBtn, &cutBtn, &mapMenuBtn, &padHereBtn })
     {
         addAndMakeVisible(*b);
         b->setWantsKeyboardFocus(false);
@@ -1010,6 +1006,11 @@ SourceView::SourceView(HPSamplerProcessor& p) : proc(p)
     tapBtn.setTriggeredOnMouseDown(true);
     tapBtn.setTooltip("Tap the beat of this sample: click here or press T on every beat (4 taps or more). Stop tapping and the tempo is set. Esc cancels.");
     tapBtn.onClick = [this] { grabKeyboardFocus(); tap(); };
+    padHereBtn.setTriggeredOnMouseDown(true); // the moment of the click counts, not of the release
+    padHereBtn.setWantsKeyboardFocus(false);
+    padHereBtn.setTooltip("While the sample plays (with or without the metronome): click here or press C - the next empty pad starts here. "
+                          "The cut before it ends here (LEN: TO END = it plays on). SNAP applies. Edit the pad later as usual. Ctrl+Z = undo");
+    padHereBtn.onClick = [this] { padHere(); };
     gridBtn.setClickingTogglesState(true);
     gridBtn.setTooltip("Show the tempo grid on the wave");
     gridBtn.onClick = [this] { proc.ui.showGrid = gridBtn.getToggleState(); canvas.repaint(); };
@@ -1112,7 +1113,21 @@ SourceView::SourceView(HPSamplerProcessor& p) : proc(p)
     for (auto* b : { &fitBtn, &fitMenuBtn }) { b->setWantsKeyboardFocus(false); addAndMakeVisible(*b); }
     toEndBtn.setTooltip("This pad plays on to the end of the sample (again: back to its chopped length)");
     toEndBtn.onClick = [this] { if (const int pad = editingPad(); pad >= 0) { proc.togglePadToEnd(pad); refresh(); } };
-    for (auto* b : { &doneEditBtn, &playPadBtn, &toEndBtn }) { b->setWantsKeyboardFocus(false); addChildComponent(*b); }
+    silenceBtn.setTooltip("The pad starts at its first sound: the silence before it is cut (Ctrl+Z = undo)");
+    silenceBtn.onClick = [this] { if (const int pad = editingPad(); pad >= 0) { proc.trimPadSilence({ pad }); refresh(); } };
+    padTempoBtn.setTooltip("Say how long this pad is (1 beat, 1 bar ...): the tempo of the whole sample follows, beat 1 on the pad's attack, "
+                           "and the grid runs through the hits");
+    padTempoBtn.onClick = [this]
+    {
+        const int pad = editingPad();
+        if (pad < 0) return;
+        juce::PopupMenu m;
+        padtempo::addItems(m, proc, pad, 100);
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&padTempoBtn),
+                        [safe = juce::Component::SafePointer<SourceView>(this), pad](int r)
+                        { if (safe != nullptr && padtempo::apply(safe->proc, pad, r, 100)) safe->refresh(); });
+    };
+    for (auto* b : { &doneEditBtn, &playPadBtn, &toEndBtn, &silenceBtn, &padTempoBtn }) { b->setWantsKeyboardFocus(false); addChildComponent(*b); }
     addChildComponent(editBanner);
     editBanner.setFont(theme::ui(13.0f, true));
     editBanner.setColour(juce::Label::backgroundColourId, theme::screen.withAlpha(0.85f));
@@ -1183,6 +1198,8 @@ void SourceView::refresh()
     doneEditBtn.setVisible(editing);
     playPadBtn.setVisible(editing);
     toEndBtn.setVisible(editing);
+    silenceBtn.setVisible(editing);
+    padTempoBtn.setVisible(editing);
     if (editing) toEndBtn.setToggleState(proc.padPlaysToEnd(editingPad()), juce::dontSendNotification);
     editBanner.setVisible(editing);
     if (editing)
@@ -1272,7 +1289,7 @@ void SourceView::updateHeader()
     const bool have = d != nullptr;
     for (auto* b : { &clearBtn, &anchorBtn, &bpmBtn, &keyBtn, &halfBtn, &doubleBtn, &runBtn, &autoMapBtn, &mapBtn, &acceptBtn, &clearCandBtn,
                      &sMinus, &sPlus, &eMinus, &ePlus, &zoomSelBtn, &zoomAllBtn, &assignBtn, &assignModeBtn,
-                     &tapBtn, &hearBtn, &cutBtn, &mapMenuBtn })
+                     &tapBtn, &hearBtn, &cutBtn, &mapMenuBtn, &padHereBtn })
         b->setEnabled(have || b == &clearBtn ? !s.empty() : false);
 
     // chop tool parameters
@@ -1436,6 +1453,7 @@ void SourceView::resized()
     auto infoRow = r.removeFromTop(22);
     hearBtn.setBounds(infoRow.removeFromRight(160).reduced(2, 1));
     gridBtn.setBounds(infoRow.removeFromRight(58).reduced(2, 1));
+    padHereBtn.setBounds(infoRow.removeFromRight(110).reduced(2, 1));
     info.setBounds(infoRow.withTrimmedLeft(4));
 
     auto sel = r.removeFromBottom(30);
@@ -1447,6 +1465,8 @@ void SourceView::resized()
         doneEditBtn.setBounds(b.removeFromRight(70));
         playPadBtn.setBounds(b.removeFromRight(90).withTrimmedRight(4));
         toEndBtn.setBounds(b.removeFromRight(80).withTrimmedRight(4));
+        padTempoBtn.setBounds(b.removeFromRight(150).withTrimmedRight(4));
+        silenceBtn.setBounds(b.removeFromRight(110).withTrimmedRight(4));
         editBanner.setBounds(b.removeFromLeft(juce::jmin(560, b.getWidth())));
     }
 
@@ -1552,6 +1572,13 @@ void SourceView::quickAssign()
     const auto& v = view();
     if (v.selStart < 0 || v.selEnd <= v.selStart) { proc.setStatus("Select a region first (drag on the waveform)"); return; }
     proc.assignToNextEmptyPad(slot, v.selStart, v.selEnd);
+}
+
+void SourceView::padHere()
+{
+    if (data() == nullptr) return;
+    if (!auditioningHere()) { proc.setStatus("C sets a pad start while the sample plays: press Space or click the wave to play it"); return; }
+    proc.markNextEmptyPad(slot, proc.engine.previewFrame.load());
 }
 
 void SourceView::zoomToSelection()
@@ -1843,6 +1870,12 @@ void SourceView::finishTap(bool apply)
     refresh();
 }
 
+int64_t SourceView::pieceEnd() const
+{
+    const int pad = fitPad();
+    return pad >= 0 ? proc.padPieceEnd(pad) : proc.ui.src[(size_t) slot].selEnd;
+}
+
 int SourceView::fitPad() const
 {
     if (const int pad = editingPad(); pad >= 0) return pad;
@@ -1912,7 +1945,10 @@ void SourceView::showFitMenu()
     if (d == nullptr || v.selStart < 0 || v.selEnd <= v.selStart) return;
     const int pad = fitPad();
     const double on = pad >= 0 ? proc.project.state().pads[(size_t) pad].s.fitBeats : 0.0;
-    const double seconds = (double) (v.selEnd - v.selStart) / d->sampleRate, best = suggestedFit();
+    const double best = suggestedFit();
+    int64_t ps = v.selStart, pe = pieceEnd();
+    proc.attackPiece(slot, ps, pe);
+    const double seconds = (double) (pe - ps) / d->sampleRate; // the tempo items: the piece as shown, edges on its attacks
     juce::PopupMenu m;
     m.addSectionHeader("ONLY THIS PIECE: stretch it to");
     for (int i = 0; i < (int) std::size(kFitBeats); ++i)
@@ -1929,10 +1965,10 @@ void SourceView::showFitMenu()
         ++shown;
     }
     m.addItem(3, shown > 0 ? "It is another length..." : "It is ... bars");
-    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fitMenuBtn), [this, v](int r)
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fitMenuBtn), [this, v, end = pieceEnd()](int r)
     {
         if (r == 0) return;
-        auto whole = [this, v](double beats) { proc.setSourceTempoFromPiece(slot, v.selStart, v.selEnd, beats); };
+        auto whole = [this, v, end](double beats) { proc.setSourceTempoFromPiece(slot, v.selStart, end, beats); };
         if (r == 1) applyFit(0.0);
         else if (r == 2) askBars("Fit this piece", "How many bars should it last? (0.25 = one beat)", [this](double beats) { applyFit(beats); });
         else if (r == 3) askBars("Tempo of the whole sample", "How many bars is this piece? (0.25 = one beat)", whole);
@@ -1954,6 +1990,18 @@ void SourceView::showBpmMenu()
         m.addItem(2, "Use detected " + juce::String(d->analysis.bpm, 2) + " (" + juce::String(juce::roundToInt(d->analysis.bpmConfidence * 100)) + "% sure)");
         m.addItem(3, "Detected x2 = " + juce::String(d->analysis.bpm * 2.0, 2));
         m.addItem(4, "Detected /2 = " + juce::String(d->analysis.bpm / 2.0, 2));
+        // the other readings the analysis weighed: one click instead of a bar selected on a wrong grid
+        const auto& others = d->analysis.otherTempos;
+        for (size_t i = 0; i < others.size(); ++i)
+        {
+            const double k = others[i].bpm / d->analysis.bpm;
+            juce::String how;
+            if (std::abs(k / (4.0 / 3.0) - 1.0) < 0.015) how = "  = x4/3: the beat in threes (shuffle, 6/8, 12/8)";
+            else if (std::abs(k / 0.75 - 1.0) < 0.015) how = "  = x3/4";
+            else if (std::abs(k / 1.5 - 1.0) < 0.015) how = "  = x3/2";
+            else if (std::abs(k / (2.0 / 3.0) - 1.0) < 0.015) how = "  = x2/3";
+            m.addItem(20 + (int) i, "Also heard: " + juce::String(others[i].bpm, 2) + how + "  (its beat 1)");
+        }
     }
     m.addItem(5, "From selection: it is 1 bar", view().selEnd > view().selStart);
     m.addItem(6, "From selection: it is 2 bars", view().selEnd > view().selStart);
@@ -1962,7 +2010,7 @@ void SourceView::showBpmMenu()
     m.addItem(7, "From selection: it is 4 beats... (custom)", view().selEnd > view().selStart);
     m.addSeparator();
     m.addItem(8, "Reset to analysis", s.bpmOverride > 0 || s.originOverride >= 0);
-    m.addItem(9, "Set beat 1 to the selection start", view().selStart >= 0);
+    m.addItem(9, "Set beat 1 to the selection start (on its attack)", view().selStart >= 0);
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&bpmBtn), [this, d](int r)
     {
         auto setBpm = [this](double b, double origin = -2.0)
@@ -1974,8 +2022,10 @@ void SourceView::showBpmMenu()
             });
         };
         const auto& v = view();
-        const double selSec = (double) (v.selEnd - v.selStart) / d->sampleRate;
-        const double selStartSec = (double) v.selStart / d->sampleRate;
+        const int64_t pieceStart = v.selStart, pieceStop = pieceEnd();
+        int64_t beatOne = v.selStart, unusedEnd = pieceStop;
+        proc.attackPiece(slot, beatOne, unusedEnd); // beat 1 on the attack, not a few ms beside it
+        const double selStartSec = (double) beatOne / d->sampleRate;
         if (r == 10) { grabKeyboardFocus(); tap(); }
         else if (r == 1 || r == 7)
         {
@@ -1983,21 +2033,26 @@ void SourceView::showBpmMenu()
             w->addTextEditor("v", r == 1 ? juce::String(effectiveSourceBpm(proc.project.state().sources[(size_t) slot], d.get()) > 0 ? effectiveSourceBpm(proc.project.state().sources[(size_t) slot], d.get()) : 120.0, 2) : "4");
             w->addButton("OK", 1, juce::KeyPress(juce::KeyPress::returnKey));
             w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-            w->enterModalState(true, juce::ModalCallbackFunction::create([this, w, r, setBpm, selSec, selStartSec](int res)
+            w->enterModalState(true, juce::ModalCallbackFunction::create([this, w, r, setBpm, pieceStart, pieceStop](int res)
             {
                 if (res == 1)
                 {
-                    const double val = w->getTextEditorContents("v").getDoubleValue();
+                    const double val = w->getTextEditorContents("v").replaceCharacter(',', '.').getDoubleValue();
                     if (r == 1 && val > 20.0) setBpm(val);
-                    if (r == 7 && val > 0.0 && selSec > 0.05) setBpm(60.0 * val / selSec, selStartSec);
+                    if (r == 7 && val > 0.0) proc.setSourceTempoFromPiece(slot, pieceStart, pieceStop, val);
                 }
             }), true);
         }
         else if (r == 2) setBpm(d->analysis.bpm);
         else if (r == 3) setBpm(d->analysis.bpm * 2.0);
         else if (r == 4) setBpm(d->analysis.bpm / 2.0);
+        else if (r >= 20 && r < 20 + (int) d->analysis.otherTempos.size())
+        {
+            const auto& o = d->analysis.otherTempos[(size_t) (r - 20)];
+            setBpm(o.bpm, o.originSeconds); // with the beat 1 that reading found
+        }
         else if (r == 5 || r == 6 || r == 11 || r == 12)
-            proc.setSourceTempoFromPiece(slot, v.selStart, v.selEnd, r == 5 ? 4.0 : r == 6 ? 8.0 : r == 11 ? 16.0 : 32.0);
+            proc.setSourceTempoFromPiece(slot, pieceStart, pieceStop, r == 5 ? 4.0 : r == 6 ? 8.0 : r == 11 ? 16.0 : 32.0);
         else if (r == 8) proc.project.edit("Reset source BPM", [&](ProjectState& st) { st.sources[(size_t) slot].bpmOverride = 0; st.sources[(size_t) slot].originOverride = -1; });
         else if (r == 9) proc.project.edit("Set beat 1", [&](ProjectState& st) { st.sources[(size_t) slot].originOverride = selStartSec; });
     });
@@ -2060,7 +2115,15 @@ bool SourceView::keyPressed(const juce::KeyPress& k)
     if (k == juce::KeyPress::escapeKey && tapArmed) { finishTap(false); return true; }
     if (tapArmed && !k.getModifiers().isCtrlDown() && (k.getKeyCode() == 'T' || k.getKeyCode() == 't')) { tap(); return true; }
     if (k == juce::KeyPress::escapeKey && proc.ui.padMode == UiState::PadMode::Cut) return false; // the editor ends PICK
+    if (k == juce::KeyPress::escapeKey && !proc.ui.padSel.empty()) { proc.clearPadPick(); return true; } // the Shift+click pick goes first
     if (k == juce::KeyPress::escapeKey) { stopAudition(); proc.ui.padMode = UiState::PadMode::Perform; endPadEdit(); return true; }
+    if (!k.getModifiers().isCtrlDown() && !k.getModifiers().isAltDown() && !k.getModifiers().isCommandDown())
+    {
+        // C (also the same key on a Russian layout: U+0441 / U+0421)
+        const auto ch = k.getTextCharacter();
+        if (k.getKeyCode() == 'C' || k.getKeyCode() == 'c' || ch == 'c' || ch == 'C' || ch == (juce::juce_wchar) 0x0441 || ch == (juce::juce_wchar) 0x0421)
+        { padHere(); return true; }
+    }
     if (k.getTextCharacter() == 'z' || k.getTextCharacter() == 'Z') { zoomToSelection(); return true; }
     if ((k.getTextCharacter() == 'm' || k.getTextCharacter() == 'M') && d)
     {

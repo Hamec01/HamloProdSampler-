@@ -131,6 +131,7 @@ HPSamplerEditor::HPSamplerEditor(HPSamplerProcessor& p) : juce::AudioProcessorEd
     {
         proc.ui.bank = bank;
         proc.ui.editBank = bank;
+        proc.ui.padSel.clear();
         proc.ui.editingPad = -1;
         openInspector(true);
         projectChanged();
@@ -195,6 +196,8 @@ void HPSamplerEditor::editPad(int pad)
 {
     proc.ui.selectedPad = pad;
     proc.ui.editBank = -1; // one pad
+    if (proc.ui.padSel.size() >= 2 && proc.isPadPicked(pad)) { padGrid.refresh(); openInspector(true); return; } // the picked pads, together
+    proc.ui.padSel.clear();
     padGrid.refresh();
     openInspector(true);
     if (!proc.project.state().pads[(size_t) pad].assigned) return;
@@ -417,6 +420,7 @@ bool HPSamplerEditor::keyPressed(const juce::KeyPress& k)
     }
     if (k.getModifiers().isCtrlDown() && (k.getKeyCode() == 'Y' || k.getKeyCode() == 'y')) { proc.project.redo(); return true; }
     if (k == juce::KeyPress::escapeKey && proc.ui.padMode == UiState::PadMode::Cut) { proc.ui.padMode = UiState::PadMode::Perform; padGrid.refresh(); return true; }
+    if (k == juce::KeyPress::escapeKey && !proc.ui.padSel.empty()) { proc.clearPadPick(); return true; } // first Esc: the pick goes
     if (k == juce::KeyPress::spaceKey) return handleSpace();
     // a click on a pad moves the keyboard focus away from the view: its keys still work
     if (proc.ui.view >= 0) { if (!sourceView.hasKeyboardFocus(true) && sourceView.keyPressed(k)) return true; }

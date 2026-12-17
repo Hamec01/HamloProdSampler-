@@ -53,6 +53,7 @@ struct BreakTempoCandidate
     // when a decaying tail follows it (step 12). lengthFit / bars themselves stay the whole file.
     float priorFit = 0.0f;
     int bodyBars = 0;         // > 0: bars of the body before a tail
+    double origin = 0.0;      // HPSAMPLER: beat 1 of this reading, seconds (tempoCandidates only)
     int priorBars() const { return bodyBars > 0 ? bodyBars : bars; }
 };
 

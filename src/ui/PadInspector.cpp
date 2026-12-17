@@ -13,7 +13,8 @@ PadInspector::PadInspector(HPSamplerProcessor& p) : proc(p)
     scopeBtn.setTooltip("Edit one pad / edit all pads of the bank at once");
     scopeBtn.onClick = [this]
     {
-        proc.ui.editBank = proc.ui.editBank >= 0 ? -1 : proc.ui.selectedPad / kPadsPerBank;
+        proc.ui.editBank = proc.editIsGroup() ? -1 : proc.ui.selectedPad / kPadsPerBank;
+        proc.ui.padSel.clear(); // ONE PAD / BANK: the Shift+click pick ends
         if (proc.ui.editBank >= 0) { proc.ui.editingPad = -1; proc.ui.bank = proc.ui.editBank; }
         refresh();
         if (onScopeChanged) onScopeChanged();
@@ -276,12 +277,12 @@ void PadInspector::refresh()
 {
     updating = true;
     const auto& st = proc.project.state();
-    const bool bank = proc.ui.editBank >= 0;
+    const bool bank = proc.editIsGroup(); // a whole bank or the Shift+click picked pads
     const int pad = proc.editRefPad();
     const auto& p = st.pads[(size_t) pad];
     for (auto* b : { &startM, &startP, &endM, &endP, &locateBtn }) b->setEnabled(!bank); // the range belongs to one pad
     scopeBtn.setButtonText(bank ? "ONE PAD" : "BANK " + juce::String::charToString(juce::juce_wchar('A' + pad / kPadsPerBank)));
-    if (clearBankBtn.isVisible() != bank) { clearBankBtn.setVisible(bank); resized(); }
+    if (const bool wholeBank = proc.ui.editBank >= 0; clearBankBtn.isVisible() != wholeBank) { clearBankBtn.setVisible(wholeBank); resized(); }
     header.setText(bank ? "EDIT " + proc.editScopeName() : "PAD EDIT  " + padLabel(pad) + (p.assigned ? "  " + p.name : juce::String("  (empty)")), juce::dontSendNotification);
     header.setColour(juce::Label::textColourId, bank ? theme::accent : p.assigned ? st.sources[(size_t) p.src].colour : theme::textDim);
     for (auto& u : updaters) u();

@@ -65,7 +65,8 @@ public:
                           double originSeconds,
                           double tuningCents = 0.0,
                           int labelKeyRoot = -1,
-                          int labelKeyMode = -1) const;
+                          int labelKeyMode = -1,
+                          bool wholeSong = false) const; // HPSAMPLER: a song, not a loop (see the key decision)
 
 };
 } // namespace bbg

@@ -84,6 +84,7 @@ public:
     bool auditioningHere() const;
     void auditionFrom(int64_t frame);
     void stopAudition();
+    void padHere(); // C / PAD HERE: while this source plays, the next empty pad starts at the playhead
     void quickAssign();
     void zoomToSelection();
     void setSelection(int64_t s, int64_t e, bool audition);
@@ -122,7 +123,7 @@ private:
     std::vector<double> tapTimes, tapFrames; // seconds / source frames of the audition (-1 = silent)
     juce::uint32 tapLastMs = 0;
     int lastRunTool = 0;
-    juce::TextButton tapBtn { "TAP" }, gridBtn { "GRID" }, hearBtn, toEndBtn { "TO END" };
+    juce::TextButton tapBtn { "TAP" }, gridBtn { "GRID" }, hearBtn, toEndBtn { "TO END" }, padHereBtn { "PAD HERE  [C]" };
     juce::ComboBox lengthBox;
     juce::TextButton cutBtn { "CUT" }, mapMenuBtn { "v" };
     void nudge(bool end, int64_t frames);
@@ -180,6 +181,9 @@ private:
     juce::TextButton zoomSelBtn { "ZOOM SEL" }, zoomAllBtn { "ALL" }, loopBtn { "LOOP" }, autoBtn { "AUTO PLAY" };
     juce::TextButton fitBtn { "FIT" }, fitMenuBtn { "v" };
     juce::TextButton doneEditBtn { "DONE" }, playPadBtn { "PLAY PAD" };
+    juce::TextButton silenceBtn { "CUT SILENCE" }, padTempoBtn { "TEMPO FROM PAD  v" };
+    // the piece the selection stands for: a pad that plays to the end of the file ends where the next pad starts
+    int64_t pieceEnd() const;
     juce::Label editBanner;
     juce::TextButton assignBtn { "-> NEXT PAD  [Enter]" }, assignModeBtn { "ASSIGN TO..." };
     std::unique_ptr<juce::FileChooser> chooser;

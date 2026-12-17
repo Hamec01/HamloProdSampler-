@@ -1709,7 +1709,10 @@ DrumBreakAnalysis DrumBreakTranscriber::analyze(const std::vector<float>& monoIn
         return left.first.score > right.first.score;
     });
     for (size_t i = 0; i < std::min<size_t>(6, evaluated.size()); ++i)
+    {
         analysis.tempoCandidates.push_back(evaluated[i].first);
+        analysis.tempoCandidates.back().origin = evaluated[i].second;
+    }
 
     const auto& best = analysis.tempoCandidates.front();
     analysis.bpm = best.bpm;

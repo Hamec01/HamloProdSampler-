@@ -70,6 +70,9 @@ public:
     void resized() override;
     void refresh();
     void showPadMenu(int pad, juce::Component* target);
+    void showPickMenu(int pad, juce::Component* target); // right-click on one of the Shift+click picked pads: all of them
+    void applyPickMenuItem(int item);                    // its items (ids as in showPickMenu), on the pads picked now
+    void applyBankMenuItem(int bank, int item);          // right-click on a BANK button: its items, on every pad of that bank
     void selectForEdit(int pad);
     // PadMode::Cut: click or sweep over pads puts them into / takes them out of ui.cutPaint
     void beginCutSweep(int pad);

@@ -140,7 +140,8 @@ SampleHarmony SampleHarmonyAnalyzer::analyze(const std::vector<float>& mono,
                                              double originSeconds,
                                              double tuningCents,
                                              int labelKeyRoot,
-                                             int labelKeyMode) const
+                                             int labelKeyMode,
+                                             bool wholeSong) const
 {
     const double tuning = juce::jlimit(-50.0, 50.0, tuningCents) / 100.0;
     SampleHarmony harmony;
@@ -312,8 +313,11 @@ SampleHarmony SampleHarmonyAnalyzer::analyze(const std::vector<float>& mono,
             // the 0.35 the packs alone favour) so an i-VI-III-VII loop whose loud bass roots make
             // the chroma look like VI major still reads as the minor key it opens on, and major
             // loops gain (7 -> 9 / 28 right).
-            const float bassBonus = bassTotal > 0.0f ? 0.20f * bassPitchClassShare[static_cast<size_t>(root)] / bassTotal : 0.0f;
-            const float openingBonus = root == openingBassPc ? 0.50f : 0.0f;
+            // HPSAMPLER, a whole song: both bonuses are loop knowledge. A song's intro rarely opens on the tonic and its
+            // bass walks through the whole progression: on 15 songs keyed by Serato, chroma alone 9 right, with the
+            // bonuses 1 (2026-12-17).
+            const float bassBonus = !wholeSong && bassTotal > 0.0f ? 0.20f * bassPitchClassShare[static_cast<size_t>(root)] / bassTotal : 0.0f;
+            const float openingBonus = !wholeSong && root == openingBassPc ? 0.50f : 0.0f;
             const float minorPrior = mode == 0 ? 0.10f : 0.0f;
             const float score = corr + bassBonus + openingBonus + minorPrior;
             if (score > bestScore)

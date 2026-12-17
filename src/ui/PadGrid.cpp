@@ -1,4 +1,5 @@
 #include "ui/PadGrid.h"
+#include "ui/PadTempoMenu.h"
 
 namespace hps
 {
@@ -133,6 +134,13 @@ void PadButton::paint(juce::Graphics& g)
     }
     g.setColour(dropHover ? theme::accent : (selected ? juce::Colours::white.withAlpha(0.85f) : juce::Colours::black.withAlpha(0.6f)));
     g.drawRoundedRectangle(r, 6.0f, dropHover || selected ? 2.0f : 1.0f);
+    if (grid.proc.isPadPicked(pad)) // Shift+click pick
+    {
+        g.setColour(theme::accent.withAlpha(0.13f));
+        g.fillRoundedRectangle(r, 6.0f);
+        g.setColour(theme::accent);
+        g.drawRoundedRectangle(r.reduced(1.0f), 6.0f, 2.5f);
+    }
 
     // labels
     auto inner = r.reduced(7.0f, 10.0f).toNearestInt();
@@ -237,6 +245,12 @@ void PadButton::mouseDown(const juce::MouseEvent& e)
     const int pad = flatIndex();
     dragStarted = false;
     if (e.mods.isPopupMenu()) { grid.showPadMenu(pad, this); return; } // never makes a sound
+    if (e.mods.isShiftDown() && (grid.proc.ui.padMode == UiState::PadMode::Perform || grid.proc.ui.padMode == UiState::PadMode::Edit))
+    {
+        grid.proc.togglePadPick(pad); // no sound
+        dragStarted = true;
+        return;
+    }
     {
         const auto& p = grid.proc.project.state().pads[(size_t) pad];
         if ((p.assigned || p.locked) && lockArea().contains(e.getPosition())) { grid.proc.toggleLock(pad); dragStarted = true; return; } // no sound
@@ -542,41 +556,80 @@ void PadGrid::mouseDown(const juce::MouseEvent& e)
         m.addItem(20, "RETRIG  (a new hit restarts the pad)", n > 0);
         m.addItem(21, "LAYER  (hits stack up)", n > 0);
         m.addSeparator();
+        {
+            // FIT: every pad of the bank lasts the same musical length (a tick where all of them already do)
+            auto all = [this, i](const std::function<bool(const Pad&)>& f)
+            {
+                bool any = false;
+                for (int p = i * kPadsPerBank; p < (i + 1) * kPadsPerBank; ++p)
+                {
+                    const auto& pad = proc.project.state().pads[(size_t) p];
+                    if (!pad.assigned) continue;
+                    if (!f(pad)) return false;
+                    any = true;
+                }
+                return any;
+            };
+            juce::PopupMenu fit;
+            fit.addItem(60, "Off  (each pad its own length)", true, all([](const Pad& p) { return p.s.fitBeats <= 0.0; }));
+            for (int k = 0; k < (int) std::size(kFitBeats); ++k)
+                fit.addItem(61 + k, beatsLabel(kFitBeats[k]), true, all([k](const Pad& p) { return std::abs(p.s.fitBeats - kFitBeats[k]) < 1.0e-6; }));
+            m.addSubMenu("FIT length to  (all " + juce::String(n) + " pads)", fit, n > 0);
+        }
+        m.addItem(70, "Cut the silence at the start of every pad", n > 0);
+        m.addSeparator();
         m.addItem(30, "Clear all pads of " + name + "  (and their notes in MAIN)", n > 0);
         juce::Component::SafePointer<PadGrid> safe(this);
-        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&banks[i]), [safe, i, name](int r)
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&banks[i]),
+                        [safe, i](int r) { if (safe != nullptr && r != 0) safe->applyBankMenuItem(i, r); });
+    }
+}
+
+void PadGrid::applyBankMenuItem(int i, int r)
+{
+    if (i < 0 || i >= kNumBanks) return;
+    const auto name = "BANK " + juce::String::charToString(juce::juce_wchar('A' + i));
+    if (r == 1 && onEditBank) onEditBank(i);
+    else if (r == 2) { proc.ui.editBank = -1; proc.listenersChanged(); }
+    else if ((r >= 10 && r <= 12) || r == 20 || r == 21)
+    {
+        static const char* labels[] = { "GATE", "1-SHOT", "TOGGLE" };
+        const juce::String what = r >= 20 ? juce::String(r == 20 ? "RETRIG" : "LAYER") : juce::String(labels[r - 10]);
+        int count = 0;
+        proc.project.edit(name + ": " + what, [&](ProjectState& s)
         {
-            if (safe == nullptr) return;
-            auto& proc = safe->proc;
-            if (r == 1 && safe->onEditBank) safe->onEditBank(i);
-            else if (r == 2) { proc.ui.editBank = -1; proc.listenersChanged(); }
-            else if ((r >= 10 && r <= 12) || r == 20 || r == 21)
+            for (int p = i * kPadsPerBank; p < (i + 1) * kPadsPerBank; ++p)
             {
-                static const char* labels[] = { "GATE", "1-SHOT", "TOGGLE" };
-                const juce::String what = r >= 20 ? juce::String(r == 20 ? "RETRIG" : "LAYER") : juce::String(labels[r - 10]);
-                int count = 0;
-                proc.project.edit(name + ": " + what, [&](ProjectState& s)
-                {
-                    for (int p = i * kPadsPerBank; p < (i + 1) * kPadsPerBank; ++p)
-                    {
-                        auto& pad = s.pads[(size_t) p];
-                        if (!pad.assigned) continue;
-                        if (r >= 20) pad.s.repeat = r == 20 ? RepeatMode::Retrigger : RepeatMode::Layer;
-                        else pad.s.playMode = (int) (r == 10 ? PlayMode::Gate : r == 11 ? PlayMode::OneShot : PlayMode::Toggle);
-                        ++count;
-                    }
-                });
-                proc.setStatus(name + ": " + juce::String(count) + " pads -> " + what + ".  Ctrl+Z = undo");
-                safe->refresh();
-            }
-            else if (r == 30)
-            {
-                if (proc.ui.editBank == i) proc.ui.editBank = -1;
-                const int cleared = proc.clearBank(i);
-                proc.setStatus(name + ": " + juce::String(cleared) + " pads cleared.  Ctrl+Z = undo");
-                safe->refresh();
+                auto& pad = s.pads[(size_t) p];
+                if (!pad.assigned) continue;
+                if (r >= 20) pad.s.repeat = r == 20 ? RepeatMode::Retrigger : RepeatMode::Layer;
+                else pad.s.playMode = (int) (r == 10 ? PlayMode::Gate : r == 11 ? PlayMode::OneShot : PlayMode::Toggle);
+                ++count;
             }
         });
+        proc.setStatus(name + ": " + juce::String(count) + " pads -> " + what + ".  Ctrl+Z = undo");
+        refresh();
+    }
+    else if (r >= 60 && r <= 60 + (int) std::size(kFitBeats))
+    {
+        std::vector<int> bankPads;
+        for (int p = i * kPadsPerBank; p < (i + 1) * kPadsPerBank; ++p) bankPads.push_back(p); // setPadsFit skips the empty ones
+        proc.setPadsFit(bankPads, r == 60 ? 0.0 : kFitBeats[r - 61]);
+        refresh();
+    }
+    else if (r == 70)
+    {
+        std::vector<int> bankPads;
+        for (int p = i * kPadsPerBank; p < (i + 1) * kPadsPerBank; ++p) bankPads.push_back(p);
+        proc.trimPadSilence(bankPads);
+        refresh();
+    }
+    else if (r == 30)
+    {
+        if (proc.ui.editBank == i) proc.ui.editBank = -1;
+        const int cleared = proc.clearBank(i);
+        proc.setStatus(name + ": " + juce::String(cleared) + " pads cleared.  Ctrl+Z = undo");
+        refresh();
     }
 }
 
@@ -618,6 +671,7 @@ void PadGrid::selectForEdit(int pad)
 
 void PadGrid::showPadMenu(int pad, juce::Component* target)
 {
+    if (proc.ui.editBank < 0 && proc.ui.padSel.size() >= 2 && proc.isPadPicked(pad)) { showPickMenu(pad, target); return; }
     const auto& st = proc.project.state();
     const auto& p = st.pads[(size_t) pad];
     proc.ui.selectedPad = pad;
@@ -641,6 +695,10 @@ void PadGrid::showPadMenu(int pad, juce::Component* target)
     for (int i = 0; i < (int) std::size(kFitBeats); ++i) fit.addItem(61 + i, beatsLabel(kFitBeats[i]), true, std::abs(p.s.fitBeats - kFitBeats[i]) < 1.0e-6);
     m.addSubMenu(p.s.fitBeats > 0.0 ? "Fit length (" + beatsLabel(p.s.fitBeats) + ")" : juce::String("Fit length to"), fit, a);
     m.addItem(9, "Play to the end of the sample", a, proc.padPlaysToEnd(pad));
+    m.addItem(90, "Cut the silence at its start", a);
+    juce::PopupMenu tempo;
+    if (a) padtempo::addItems(tempo, proc, pad, 100);
+    m.addSubMenu("SRC tempo from this pad", tempo, a);
     m.addItem(3, "Loop", a, p.s.loop);
     m.addItem(4, "Reverse", a, p.s.reverse);
     m.addSeparator();
@@ -664,6 +722,8 @@ void PadGrid::showPadMenu(int pad, juce::Component* target)
         else if (r == 3) set("Loop", [](PadSettings& s) { s.loop = !s.loop; });
         else if (r == 4) set("Reverse", [](PadSettings& s) { s.reverse = !s.reverse; });
         else if (r == 9) proc.togglePadToEnd(pad);
+        else if (r == 90) proc.trimPadSilence({ pad });
+        else if (padtempo::apply(proc, pad, r, 100)) {}
         else if (r >= 60 && r <= 60 + (int) std::size(kFitBeats)) proc.setPadsFit({ pad }, r == 60 ? 0.0 : kFitBeats[r - 61]);
         else if (r == 40) proc.toggleLock(pad);
         else if (r == 5) proc.copyPad(pad);
@@ -687,6 +747,70 @@ void PadGrid::showPadMenu(int pad, juce::Component* target)
     });
 }
 
+void PadGrid::showPickMenu(int pad, juce::Component* target)
+{
+    proc.ui.selectedPad = pad;
+    refresh();
+    const auto t = proc.editTargets();
+    if (t.empty()) return;
+    const auto& st = proc.project.state();
+    // a tick only where every picked pad has that value
+    auto all = [&](const std::function<bool(const Pad&)>& f) { for (int i : t) if (!f(st.pads[(size_t) i])) return false; return true; };
+    const juce::String n(juce::String((int) t.size()));
+    juce::StringArray names;
+    for (int i : t) names.add(padLabel(i));
+    juce::PopupMenu m, mode, cut, rep, fit;
+    m.addSectionHeader(n + " PADS: " + (names.size() > 8 ? names.joinIntoString(", ", 0, 8) + " ..." : names.joinIntoString(", ")));
+    fit.addItem(60, "Off", true, all([](const Pad& p) { return p.s.fitBeats <= 0.0; }));
+    for (int i = 0; i < (int) std::size(kFitBeats); ++i)
+        fit.addItem(61 + i, beatsLabel(kFitBeats[i]), true, all([i](const Pad& p) { return std::abs(p.s.fitBeats - kFitBeats[i]) < 1.0e-6; }));
+    m.addSubMenu("Fit length to (all " + n + ")", fit);
+    mode.addItem(10, "Project default", true, all([](const Pad& p) { return p.s.playMode < 0; }));
+    mode.addItem(11, "Gate", true, all([](const Pad& p) { return p.s.playMode == (int) PlayMode::Gate; }));
+    mode.addItem(12, "One shot", true, all([](const Pad& p) { return p.s.playMode == (int) PlayMode::OneShot; }));
+    mode.addItem(13, "Toggle", true, all([](const Pad& p) { return p.s.playMode == (int) PlayMode::Toggle; }));
+    m.addSubMenu("Play mode", mode);
+    rep.addItem(20, "Retrigger (restart)", true, all([](const Pad& p) { return p.s.repeat == RepeatMode::Retrigger; }));
+    rep.addItem(21, "Layer (overlap)", true, all([](const Pad& p) { return p.s.repeat == RepeatMode::Layer; }));
+    m.addSubMenu("Repeat hits", rep);
+    for (int g = 0; g <= kMaxChokeGroups; ++g)
+        cut.addItem(30 + g, g == 0 ? juce::String("Off") : "Group " + juce::String(g), true, all([g](const Pad& p) { return p.s.chokeGroup == g; }));
+    m.addSubMenu("Cut group (choke)", cut);
+    m.addItem(3, "Loop", true, all([](const Pad& p) { return p.s.loop; }));
+    m.addItem(4, "Reverse", true, all([](const Pad& p) { return p.s.reverse; }));
+    m.addItem(70, "Cut the silence at their start");
+    m.addSeparator();
+    m.addItem(1, "Edit the " + n + " pads together...");
+    m.addItem(40, "Lock (FIND / -> PADS never change them)", true, all([](const Pad& p) { return p.locked; }));
+    m.addSeparator();
+    m.addItem(50, "Deselect  (Esc)");
+    m.addItem(8, "Clear " + n + " pads");
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(target),
+                    [safe = juce::Component::SafePointer<PadGrid>(this)](int r) { if (safe != nullptr && r != 0) safe->applyPickMenuItem(r); });
+}
+
+void PadGrid::applyPickMenuItem(int r)
+{
+    const auto t = proc.editTargets();
+    if (t.empty()) return;
+    const auto& st = proc.project.state();
+    auto all = [&](const std::function<bool(const Pad&)>& f) { for (int i : t) if (!f(st.pads[(size_t) i])) return false; return true; };
+    const bool loopAll = all([](const Pad& p) { return p.s.loop; }), revAll = all([](const Pad& p) { return p.s.reverse; });
+    const bool lockedAll = all([](const Pad& p) { return p.locked; });
+    auto set = [this](const juce::String& l, const std::function<void(PadSettings&)>& fn) { proc.editPads(l, [&](PadSettings& s, int) { fn(s); }); };
+    if (r == 1) { if (onOpenInspector) onOpenInspector(); }
+    else if (r >= 10 && r <= 13) set("Play mode", [r](PadSettings& s) { s.playMode = r - 11; });
+    else if (r == 20 || r == 21) set("Repeat", [r](PadSettings& s) { s.repeat = r == 20 ? RepeatMode::Retrigger : RepeatMode::Layer; });
+    else if (r >= 30 && r <= 30 + kMaxChokeGroups) set("Cut group", [r](PadSettings& s) { s.chokeGroup = r - 30; });
+    else if (r == 3) set("Loop", [v = !loopAll](PadSettings& s) { s.loop = v; });
+    else if (r == 4) set("Reverse", [v = !revAll](PadSettings& s) { s.reverse = v; });
+    else if (r >= 60 && r <= 60 + (int) std::size(kFitBeats)) proc.setPadsFit(t, r == 60 ? 0.0 : kFitBeats[r - 61]);
+    else if (r == 40) proc.setPadsLocked(t, !lockedAll);
+    else if (r == 50) proc.clearPadPick();
+    else if (r == 70) proc.trimPadSilence(t);
+    else if (r == 8) { proc.clearPads(t); proc.clearPadPick(); }
+}
+
 void PadGrid::refresh()
 {
     for (int i = 0; i < kNumBanks; ++i)
@@ -706,8 +830,9 @@ void PadGrid::updateStrip()
     const auto& st = proc.project.state();
     const int pad = proc.editRefPad();
     const auto& p = st.pads[(size_t) pad];
-    const bool bank = proc.ui.editBank >= 0;
-    if (bank) padName.setText(proc.editScopeName() + ": ALL " + juce::String((int) proc.editTargets().size()) + " PADS", juce::dontSendNotification);
+    const bool bank = proc.editIsGroup();
+    if (proc.ui.editBank >= 0) padName.setText(proc.editScopeName() + ": ALL " + juce::String((int) proc.editTargets().size()) + " PADS", juce::dontSendNotification);
+    else if (bank) padName.setText("PICKED: " + proc.editScopeName(), juce::dontSendNotification);
     else padName.setText(padLabel(pad) + (p.assigned ? "  " + p.name : juce::String("  (empty)")), juce::dontSendNotification);
     padName.setColour(juce::Label::textColourId, bank ? theme::accent : p.assigned ? st.sources[(size_t) p.src].colour : theme::textDim);
     const auto mode = effectivePlayMode(p, st.settings);
@@ -733,7 +858,8 @@ void PadGrid::updateStrip()
     juce::String h;
     if (picking) h = proc.ui.cutPaint > 0 ? "PICK: click or sweep over pads - they join cut group " + juce::String(proc.ui.cutPaint) + " (again: leave it). PICK or Esc = done"
                                           : juce::String("PICK: click or sweep over pads to take them out of their cut group. PICK or Esc = done");
-    else if (bank) h = "Every change goes to all pads of " + proc.editScopeName() + ". The knobs on a pad change only that pad.";
+    else if (proc.ui.editBank >= 0) h = "Every change goes to all pads of " + proc.editScopeName() + ". The knobs on a pad change only that pad.";
+    else if (bank) h = "Every change goes to the " + proc.editScopeName() + " picked. Shift+click = pick / unpick, right-click a picked pad = menu for all, Esc = deselect";
     else if (proc.ui.padMode == UiState::PadMode::Edit) h = "EDIT SELECT: click a pad to edit it (no sound)";
     else if (proc.ui.padMode == UiState::PadMode::Assign) h = "ASSIGN: click the pad that gets the selection";
     else if (p.assigned && p.s.chokeGroup > 0)
@@ -744,7 +870,7 @@ void PadGrid::updateStrip()
         h = others.isEmpty() ? "Cut group " + juce::String(p.s.chokeGroup) + ": put another pad in this group to make them cut each other"
                              : "Cut group " + juce::String(p.s.chokeGroup) + ": stops " + others.joinIntoString(", ") + " (and they stop it)";
     }
-    else h = "Hit = play (MIDI: bank = channel, C3 = pad 01). Right-click = options. Drag a pad onto MAIN to place it.";
+    else h = "Hit = play (MIDI: bank = channel, C3 = pad 01). Right-click = options. Shift+click = pick several pads. Drag a pad onto MAIN to place it.";
     hint.setText(h, juce::dontSendNotification);
 }
 

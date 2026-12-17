@@ -17,6 +17,7 @@ namespace
 {
 constexpr double kMaxSourceSeconds   = 20.0 * 60.0;
 constexpr double kAnalysisWindowSecs = 64.0; // HPDG: at most 16 bars are ever used
+constexpr double kSongKeyMaxSecs     = kMaxSourceSeconds;
 
 std::vector<float> monoOf(const juce::AudioBuffer<float>& audio, int64_t start, int64_t count)
 {
@@ -29,6 +30,35 @@ std::vector<float> monoOf(const juce::AudioBuffer<float>& audio, int64_t start, 
             mono[(size_t) i] += d[start + i] / (float) ch;
     }
     return mono;
+}
+
+// The readings worth offering besides the chosen tempo (and its x2 / /2): the 3:4 / 2:3 relatives the search weighed
+// (the same hits counted in threes - shuffle, 6/8 - which the hits alone cannot tell apart), and runners-up that came
+// close. One per tempo, best first, at most 3; beat 1 moved to the first bar of the file.
+std::vector<SourceAnalysis::TempoReading> otherTempoReadings(const std::vector<SourceAnalysis::TempoReading>& all, double chosen)
+{
+    std::vector<SourceAnalysis::TempoReading> out;
+    if (chosen <= 20.0) return out;
+    auto near = [](double a, double b, double tol) { return std::abs(a / b - 1.0) < tol; };
+    float chosenScore = 0.0f;
+    for (const auto& r : all) if (near(r.bpm, chosen, 0.02)) chosenScore = std::max(chosenScore, r.score);
+    for (const auto& r : all)
+    {
+        if (near(r.bpm, chosen, 0.02) || near(r.bpm, chosen * 2.0, 0.02) || near(r.bpm, chosen * 0.5, 0.02)) continue;
+        bool related = false;
+        for (const double k : { 4.0 / 3.0, 3.0 / 4.0, 3.0 / 2.0, 2.0 / 3.0 }) related = related || near(r.bpm, chosen * k, 0.015);
+        if (r.score < chosenScore - (related ? 0.35f : 0.08f)) continue;
+        auto same = std::find_if(out.begin(), out.end(), [&](const auto& o) { return near(o.bpm, r.bpm, 0.01); });
+        auto reading = r;
+        const double bar = 240.0 / r.bpm;
+        reading.originSeconds = std::fmod(reading.originSeconds, bar);
+        if (reading.originSeconds < 0.0) reading.originSeconds += bar;
+        if (same == out.end()) out.push_back(reading);
+        else if (r.score > same->score) *same = reading;
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
+    if (out.size() > 3) out.resize(3);
+    return out;
 }
 
 // A reader from a fresh format manager (no function-level static: it would be destroyed at DLL unload, and it was
@@ -332,6 +362,14 @@ void SourceAnalyzer::analyse(SourceData& data, const juce::File& file, const std
     bbg::DrumBreakTranscriber transcriber;
     auto tempo = transcriber.analyze(mono, sr, opts);
     if (shouldExit && shouldExit()) return;
+    // every reading weighed, with beat 1 in seconds of the file (the second window's are moved by its start)
+    std::vector<SourceAnalysis::TempoReading> readings;
+    auto collect = [&readings](const bbg::DrumBreakAnalysis& r, double offsetSeconds)
+    {
+        for (const auto& c : r.tempoCandidates)
+            if (c.bpm > 20.0) readings.push_back({ c.bpm, c.origin + offsetSeconds, c.score });
+    };
+    collect(tempo, 0.0);
 
     if (audioCut && labels.bpm <= 20.0)
     {
@@ -339,6 +377,7 @@ void SourceAnalyzer::analyse(SourceData& data, const juce::File& file, const std
         if (secondStart > 0)
         {
             const auto second = transcriber.analyze(monoOf(audio, secondStart, windowLen), sr, opts);
+            collect(second, (double) secondStart / sr);
             if (bbg::DrumBreakTranscriber::preferSecondWindowTempo(tempo, second))
             {
                 auto forced = opts;
@@ -358,6 +397,7 @@ void SourceAnalyzer::analyse(SourceData& data, const juce::File& file, const std
         a.bars = tempo.bars;
         a.exactLoop = tempo.exactLoop;
         a.swingPercent = tempo.swingPercent;
+        a.otherTempos = otherTempoReadings(readings, a.bpm);
     }
     a.drumLikelihood = tempo.valid ? tempo.drumLoopConfidence : 0.0f;
 
@@ -366,7 +406,12 @@ void SourceAnalyzer::analyse(SourceData& data, const juce::File& file, const std
 
     bbg::SampleHarmonyAnalyzer harmonyAnalyzer;
     const double beat = a.bpm > 20.0 ? 60.0 / a.bpm : 0.5;
-    const auto harmony = harmonyAnalyzer.analyze(mono, sr, beat, a.originSeconds, a.tuningCents, labels.keyRoot, labels.keyMode);
+    // A song (longer than the tempo window): its key is the whole song's, read without the loop rules (the bass note
+    // it opens on is the tonic, the bass roots count extra) - the first minute of a song is often its intro.
+    const auto harmony = audioCut
+        ? harmonyAnalyzer.analyze(monoOf(audio, 0, std::min<int64_t>(total, (int64_t) (kSongKeyMaxSecs * sr))), sr, beat, a.originSeconds,
+                                  a.tuningCents, labels.keyRoot, labels.keyMode, true)
+        : harmonyAnalyzer.analyze(mono, sr, beat, a.originSeconds, a.tuningCents, labels.keyRoot, labels.keyMode);
     if (harmony.valid)
     {
         a.key = { harmony.keyRoot, harmony.scaleMode };

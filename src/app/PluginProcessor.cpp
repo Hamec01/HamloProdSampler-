@@ -615,6 +615,16 @@ int HPSamplerProcessor::assignToNextEmptyPad(int slot, int64_t start, int64_t en
     return pad;
 }
 
+int HPSamplerProcessor::markNextEmptyPad(int slot, double frame)
+{
+    int pad = project.firstEmptyPad(ui.bank * kPadsPerBank);
+    if (pad < 0) pad = project.firstEmptyPad(0);
+    if (pad < 0) { setStatus("All " + juce::String(kNumPads) + " pads are used - clear some to cut more"); return -1; }
+    markPad(pad, slot, frame);
+    ui.bank = pad / kPadsPerBank;
+    return pad;
+}
+
 int HPSamplerProcessor::mapCandidatesToEmptyPads(int slot, const std::vector<ChopCandidate>& c, int fromPad, bool replace)
 {
     int count = 0;
@@ -713,7 +723,12 @@ std::vector<int> HPSamplerProcessor::editTargets() const
 {
     std::vector<int> t;
     const auto& pads = project.state().pads;
-    if (ui.editBank < 0) { if (pads[(size_t) ui.selectedPad].assigned) t.push_back(ui.selectedPad); }
+    if (ui.editBank < 0 && !ui.padSel.empty())
+    {
+        for (int i : ui.padSel) if (i >= 0 && i < kNumPads && pads[(size_t) i].assigned) t.push_back(i);
+        std::sort(t.begin(), t.end());
+    }
+    else if (ui.editBank < 0) { if (pads[(size_t) ui.selectedPad].assigned) t.push_back(ui.selectedPad); }
     else
         for (int i = ui.editBank * kPadsPerBank; i < (ui.editBank + 1) * kPadsPerBank; ++i)
             if (pads[(size_t) i].assigned) t.push_back(i);
@@ -722,15 +737,71 @@ std::vector<int> HPSamplerProcessor::editTargets() const
 
 int HPSamplerProcessor::editRefPad() const
 {
-    if (ui.editBank < 0) return ui.selectedPad;
+    if (ui.editBank < 0 && ui.padSel.empty()) return ui.selectedPad;
     const auto t = editTargets();
-    if (t.empty()) return ui.editBank * kPadsPerBank;
+    if (t.empty()) return ui.editBank >= 0 ? ui.editBank * kPadsPerBank : ui.selectedPad;
     return std::find(t.begin(), t.end(), ui.selectedPad) != t.end() ? ui.selectedPad : t.front();
 }
 
 juce::String HPSamplerProcessor::editScopeName() const
 {
-    return ui.editBank < 0 ? padLabel(ui.selectedPad) : "BANK " + juce::String::charToString(juce::juce_wchar('A' + ui.editBank));
+    if (ui.editBank < 0 && ui.padSel.size() >= 2) return juce::String((int) editTargets().size()) + " PADS";
+    return ui.editBank < 0 ? padLabel(editRefPad()) : "BANK " + juce::String::charToString(juce::juce_wchar('A' + ui.editBank));
+}
+
+void HPSamplerProcessor::togglePadPick(int pad)
+{
+    if (pad < 0 || pad >= kNumPads) return;
+    auto& sel = ui.padSel;
+    const auto& pads = project.state().pads;
+    sel.erase(std::remove_if(sel.begin(), sel.end(), [&](int i) { return i < 0 || i >= kNumPads || !pads[(size_t) i].assigned; }), sel.end());
+    ui.editBank = -1; // the pick and a bank edit are two ways of the same thing: the last one wins
+    if (const auto it = std::find(sel.begin(), sel.end(), pad); it != sel.end())
+    {
+        sel.erase(it);
+        if (!sel.empty() && ui.selectedPad == pad) ui.selectedPad = sel.back();
+    }
+    else if (pads[(size_t) pad].assigned) { sel.push_back(pad); ui.selectedPad = pad; }
+    else { setStatus(padLabel(pad) + " is empty: Shift+click picks pads that hold a sample"); return; }
+    if (sel.empty()) setStatus("No pads picked");
+    else if (sel.size() == 1) setStatus(padLabel(sel.front()) + " picked: Shift+click more pads, then right-click one of them to change them all. Esc = deselect");
+    else setStatus(juce::String((int) sel.size()) + " pads picked: right-click one of them (FIT, play mode, cut group ...) - "
+                   "the pad strip and PAD EDIT change them all too. Esc = deselect");
+    listenersChanged();
+}
+
+void HPSamplerProcessor::clearPadPick()
+{
+    if (ui.padSel.empty()) return;
+    ui.padSel.clear();
+    setStatus("Pads deselected");
+    listenersChanged();
+}
+
+int HPSamplerProcessor::clearPads(const std::vector<int>& list)
+{
+    std::vector<int> todo;
+    for (int i : list)
+        if (i >= 0 && i < kNumPads && project.state().pads[(size_t) i].assigned && !project.state().pads[(size_t) i].locked) todo.push_back(i);
+    if (todo.empty()) { setStatus("Nothing to clear (locked pads stay)"); return 0; }
+    auto hit = [&todo](int pad) { return std::find(todo.begin(), todo.end(), pad) != todo.end(); };
+    project.edit("Clear " + juce::String((int) todo.size()) + " pads", [&](ProjectState& s)
+    {
+        for (int i : todo) s.pads[(size_t) i] = Pad {};
+        s.events.erase(std::remove_if(s.events.begin(), s.events.end(), [&](const PatternEvent& e) { return hit(e.pad); }), s.events.end());
+    });
+    setStatus(juce::String((int) todo.size()) + " pads cleared.  Ctrl+Z = undo");
+    return (int) todo.size();
+}
+
+void HPSamplerProcessor::setPadsLocked(const std::vector<int>& list, bool locked)
+{
+    if (list.empty()) return;
+    project.edit((locked ? "Lock " : "Unlock ") + juce::String((int) list.size()) + " pads", [&](ProjectState& s)
+    {
+        for (int i : list) if (i >= 0 && i < kNumPads) s.pads[(size_t) i].locked = locked;
+    });
+    setStatus(juce::String((int) list.size()) + (locked ? " pads locked: FIND / -> PADS will not change them" : " pads unlocked"));
 }
 
 void HPSamplerProcessor::editPads(const juce::String& label, const std::function<void(PadSettings&, int)>& fn)
@@ -845,23 +916,148 @@ void HPSamplerProcessor::setPadsFit(const std::vector<int>& pads, double beats)
     setStatus(msg);
 }
 
+void HPSamplerProcessor::attackPiece(int slot, int64_t& start, int64_t& end) const
+{
+    const auto d = project.sourceDataForSlot(slot);
+    if (d == nullptr) return;
+    const auto grid = gridForSource(slot);
+    const auto window = (int64_t) (0.04 * d->sampleRate);
+    const int64_t s = ChopEngine::snap(*d, start, SnapMode::Transient, grid, GridDiv::Sixteenth, window);
+    const int64_t e = end >= d->numFrames ? end : ChopEngine::snap(*d, end, SnapMode::Transient, grid, GridDiv::Sixteenth, window);
+    if (e - s > (int64_t) (0.05 * d->sampleRate)) { start = s; end = e; }
+}
+
+int64_t HPSamplerProcessor::padPieceEnd(int pad) const
+{
+    if (pad < 0 || pad >= kNumPads) return 0;
+    const auto& st = project.state();
+    const auto& p = st.pads[(size_t) pad];
+    const auto d = p.assigned ? project.sourceDataForSlot(p.src) : nullptr;
+    if (d == nullptr || p.end < d->numFrames - 1) return p.end;
+    int64_t e = p.end;
+    for (int i = 0; i < kNumPads; ++i)
+    {
+        const auto& o = st.pads[(size_t) i];
+        if (i != pad && o.assigned && o.src == p.src && o.start > p.start) e = std::min(e, o.start);
+    }
+    return e;
+}
+
+std::vector<HPSamplerProcessor::TempoChoice> HPSamplerProcessor::padTempoChoices(int pad) const
+{
+    std::vector<TempoChoice> out;
+    if (pad < 0 || pad >= kNumPads || !project.state().pads[(size_t) pad].assigned) return out;
+    const auto& p = project.state().pads[(size_t) pad];
+    const auto d = project.sourceDataForSlot(p.src);
+    if (d == nullptr) return out;
+    int64_t s = p.start, e = padPieceEnd(pad);
+    attackPiece(p.src, s, e);
+    const double seconds = (double) (e - s) / d->sampleRate;
+    for (const double b : kFitBeats)
+        if (const double bpm = tempoOfPiece(seconds, b); bpm >= 50.0 && bpm <= 220.0) out.push_back({ b, bpm });
+    return out;
+}
+
+bool HPSamplerProcessor::setSourceTempoFromPad(int pad, double beats)
+{
+    if (pad < 0 || pad >= kNumPads || !project.state().pads[(size_t) pad].assigned) return false;
+    const auto& p = project.state().pads[(size_t) pad];
+    return setSourceTempoFromPiece(p.src, p.start, padPieceEnd(pad), beats);
+}
+
+bool HPSamplerProcessor::setBeatOneAtPad(int pad)
+{
+    if (pad < 0 || pad >= kNumPads || !project.state().pads[(size_t) pad].assigned) return false;
+    const auto& p = project.state().pads[(size_t) pad];
+    const auto d = project.sourceDataForSlot(p.src);
+    if (d == nullptr) return false;
+    int64_t s = p.start, e = padPieceEnd(pad);
+    attackPiece(p.src, s, e);
+    const int slot = p.src;
+    project.edit("Beat 1", [&](ProjectState& st) { st.sources[(size_t) slot].originOverride = (double) s / d->sampleRate; });
+    setStatus("SRC " + juce::String(slot + 1) + ": beat 1 is the attack of " + padLabel(pad) + " (" + juce::String((double) s / d->sampleRate, 3) + " s)");
+    return true;
+}
+
+int HPSamplerProcessor::trimPadSilence(const std::vector<int>& list)
+{
+    struct Cut { int pad; int64_t start; };
+    std::vector<Cut> cuts;
+    double removed = 0.0;
+    int silentOnly = 0, withSound = 0, onlyPad = -1;
+    for (int i : list) if (i >= 0 && i < kNumPads && project.state().pads[(size_t) i].assigned) { ++withSound; onlyPad = i; }
+    for (int i : list)
+    {
+        if (i < 0 || i >= kNumPads) continue;
+        const auto& p = project.state().pads[(size_t) i];
+        const auto d = p.assigned ? project.sourceDataForSlot(p.src) : nullptr;
+        if (d == nullptr || d->audio == nullptr) continue;
+        const auto& a = *d->audio;
+        const double sr = d->sampleRate;
+        const int64_t end = std::min<int64_t>({ p.end, d->numFrames, (int64_t) a.getNumSamples() });
+        if (end - p.start < (int64_t) (0.02 * sr)) continue;
+        // the loudness of the hit: its first seconds (a pad that plays to the end may run for minutes)
+        const int64_t look = std::min<int64_t>(end, p.start + (int64_t) (8.0 * sr));
+        float peak = 0.0f;
+        for (int c = 0; c < a.getNumChannels(); ++c)
+            peak = std::max(peak, a.getMagnitude(c, (int) p.start, (int) (look - p.start)));
+        // silence: 36 dB under the hit, and never above -60 dBFS (hiss and room noise go too)
+        const float thr = std::max(peak * 0.0158f, 0.001f);
+        int64_t f = p.start;
+        for (bool loud = false; f < end && !loud; )
+        {
+            for (int c = 0; c < a.getNumChannels() && !loud; ++c) loud = std::abs(a.getSample(c, (int) f)) >= thr;
+            if (!loud) ++f;
+        }
+        if (f >= end) { ++silentOnly; continue; }
+        f = std::max(p.start, f - (int64_t) (0.002 * sr)); // keep the very start of the attack
+        if (f - p.start < (int64_t) (0.003 * sr) || end - f < (int64_t) (0.01 * sr)) continue;
+        cuts.push_back({ i, f });
+        removed += (double) (f - p.start) / sr;
+    }
+    const juce::String who = withSound == 1 ? padLabel(onlyPad) : juce::String(withSound) + " pads";
+    if (cuts.empty())
+    {
+        setStatus(silentOnly > 0 ? who + ": nothing but silence in it" : who + ": no silence at the start");
+        return 0;
+    }
+    project.edit("Cut silence " + who, [&](ProjectState& s) { for (const auto& c : cuts) s.pads[(size_t) c.pad].start = c.start; });
+    setStatus(cuts.size() == 1 ? padLabel(cuts.front().pad) + ": " + juce::String(removed, 3) + " s of silence cut at the start.  Ctrl+Z = undo"
+                               : juce::String((int) cuts.size()) + " pads start at their first sound now (" + juce::String(removed, 2)
+                                     + " s of silence cut).  Ctrl+Z = undo");
+    return (int) cuts.size();
+}
+
 bool HPSamplerProcessor::setSourceTempoFromPiece(int slot, int64_t start, int64_t end, double beats)
 {
     const auto d = project.sourceDataForSlot(slot);
     if (d == nullptr || end <= start || beats <= 0.0) return false;
+    const int64_t askedStart = start, askedEnd = end;
+    attackPiece(slot, start, end);
     const double bpm = tempoOfPiece((double) (end - start) / d->sampleRate, beats);
     if (bpm < 20.0 || bpm > 400.0)
     {
         setStatus("This piece as " + beatsLabel(beats) + " would be " + juce::String(bpm, 1) + " BPM - choose another length");
         return false;
     }
+    int moved = 0;
     project.edit("Source BPM", [&](ProjectState& s)
     {
         s.sources[(size_t) slot].bpmOverride = bpm;
         s.sources[(size_t) slot].originOverride = (double) start / d->sampleRate;
+        // the pads that make this piece go onto the same attacks: piece, grid and pads agree
+        for (auto& p : s.pads)
+        {
+            if (!p.assigned || p.src != slot || p.locked) continue;
+            const bool toEnd = p.end >= d->numFrames - 1;
+            if (p.start == askedStart && start != askedStart && start < (toEnd ? d->numFrames : p.end) - 64) { p.start = start; ++moved; }
+            if (!toEnd && p.end == askedEnd && end != askedEnd && end > p.start + 64) { p.end = end; ++moved; }
+            if (p.start == askedEnd && end != askedEnd && end < (toEnd ? d->numFrames : p.end) - 64) { p.start = end; ++moved; }
+        }
     });
     const auto& st = project.state();
-    juce::String msg = "SRC " + juce::String(slot + 1) + " = " + juce::String(bpm, 2) + " BPM (this piece is " + beatsLabel(beats) + ")";
+    juce::String msg = "SRC " + juce::String(slot + 1) + " = " + juce::String(bpm, 2) + " BPM (this piece is " + beatsLabel(beats)
+                       + (moved > 0 ? ", its edges on the attacks)" : ")");
     if (st.settings.sync == SyncMode::Off) msg << ".  SYNC is OFF: pads keep that tempo";
     else msg << ": every pad of it now plays at " << juce::String(st.settings.bpm, 1) << " BPM";
     setStatus(msg);

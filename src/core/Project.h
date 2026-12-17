@@ -156,6 +156,10 @@ struct SourceAnalysis
     double tuningCents = 0.0;
     float  drumLikelihood = 0.0f;
     juce::String labelInfo;      // what the file name / acid chunk said
+    // Other tempo readings the search weighed and nearly took, best first: 3:4 / 2:3 relatives (the same hits counted
+    // in threes: shuffle, 6/8, 12/8) and close runners-up. Not x2 / /2, which are always offered.
+    struct TempoReading { double bpm = 0.0, originSeconds = 0.0; float score = 0.0f; };
+    std::vector<TempoReading> otherTempos;
     juce::String summary;
 
     // Feature frames over the whole file (hop = featureHop frames)

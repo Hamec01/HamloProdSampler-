@@ -361,9 +361,89 @@ int main(int argc, char** argv)
     }
     proc->project.undo();
     CHECK(!proc->project.state().pads[6].assigned && proc->project.state().pads[5].end == sd->numFrames, "a cut is one undo step");
+    {
+        // C / PAD HERE: the next empty pad starts at the playhead; the cut before ends there
+        const auto& pp = proc->project.state().pads;
+        blocks(60);
+        const int c1 = proc->project.firstEmptyPad(proc->ui.bank * kPadsPerBank);
+        const double at1 = proc->engine.previewFrame.load();
+        key('c'); pump(20);
+        CHECK(c1 >= 0 && pp[(size_t) c1].assigned && pp[(size_t) c1].src == 0 && std::abs((double) pp[(size_t) c1].start - at1) < 64.0,
+              "C: the next empty pad starts at the playhead");
+        blocks(60);
+        const int c2 = proc->project.firstEmptyPad(proc->ui.bank * kPadsPerBank);
+        ed->keyPressed(juce::KeyPress('c', {}, (juce::juce_wchar) 0x0441)); pump(20); // the C key on a Russian layout
+        CHECK(c2 > c1 && pp[(size_t) c2].assigned && pp[(size_t) c1].end == pp[(size_t) c2].start, "C (RU layout): next pad, the cut before ends there");
+        blocks(60);
+        const int c3 = proc->project.firstEmptyPad(proc->ui.bank * kPadsPerBank);
+        deep(*ed, "PAD HERE  [C]")->onClick(); pump(20);
+        CHECK(c3 > c2 && pp[(size_t) c3].assigned && pp[(size_t) c2].end == pp[(size_t) c3].start && pp[(size_t) c3].end == sd->numFrames,
+              "PAD HERE button does the same, the last cut plays to the end");
+        CHECK(proc->engine.previewFrame.load() >= 0.0, "the sample plays on after C");
+        shot("pad_here.png");
+        proc->project.undo();
+        CHECK(!pp[(size_t) c3].assigned, "a C cut is one undo step");
+        for (int p : { c1, c2 }) proc->clearPad(p);
+        deep(*cs, "PLAY")->onClick(); blocks(20);
+        const int c4 = proc->project.firstEmptyPad(proc->ui.bank * kPadsPerBank);
+        key('c'); pump(20);
+        CHECK(!pp[(size_t) c4].assigned, "C without playback sets nothing");
+        deep(*cs, "PLAY")->onClick(); blocks(20);
+    }
     deep(*cs, "PLAY")->onClick(); blocks(20);
     CHECK(proc->engine.previewFrame.load() < 0.0, "PLAY again stops it");
     proc->clearPad(4); proc->clearPad(5);
+    {
+        // ---- 8b. Shift+click picks pads; right-click on a picked pad = one menu for all; the strip and Esc
+        for (int p : { 8, 9, 10 }) proc->assignToPad(p, 0, 24000 * (p - 8), 24000 * (p - 7));
+        proc->ui.bank = 0; proc->ui.padMode = UiState::PadMode::Perform; pg->refresh();
+        std::vector<PadButton*> pb;
+        for (auto* c : pg->getChildren()) if (auto* q = dynamic_cast<PadButton*>(c)) pb.push_back(q);
+        auto shiftClick = [&](int pad)
+        {
+            auto* on = pb[(size_t) pad];
+            const juce::MouseEvent me(src, { 20, 30 }, Mods(Mods::leftButtonModifier | Mods::shiftModifier), 1.0f, 0, 0, 0, 0, on, on,
+                                      juce::Time::getCurrentTime(), { 20, 30 }, juce::Time::getCurrentTime(), 1, false);
+            on->mouseDown(me); on->mouseUp(me);
+        };
+        const auto& pp = proc->project.state().pads;
+        auto fitIndex = [](double beats) { for (int i = 0; i < (int) std::size(kFitBeats); ++i) if (std::abs(kFitBeats[i] - beats) < 1e-9) return i; return -1; };
+        shiftClick(8); shiftClick(9); shiftClick(10); shiftClick(11); // 11 is empty
+        blocks(6); pump(60);
+        CHECK(proc->editTargets() == std::vector<int>({ 8, 9, 10 }) && proc->editIsGroup(), "Shift+click picks pads that hold a sample");
+        CHECK(proc->engine.padVoices[8].load() == 0 && proc->engine.padVoices[10].load() == 0, "a Shift+click makes no sound");
+        shot("pads_picked.png");
+        CHECK(fitIndex(4.0) >= 0 && fitIndex(1.0) >= 0, "FIT offers 1 beat and 1 bar");
+        pg->applyPickMenuItem(61 + fitIndex(4.0)); // menu: Fit length to -> 1 bar
+        CHECK(pp[8].s.fitBeats == 4.0 && pp[9].s.fitBeats == 4.0 && pp[10].s.fitBeats == 4.0, "pick menu: 1 bar for all the picked pads");
+        proc->project.undo();
+        CHECK(pp[8].s.fitBeats <= 0.0 && pp[10].s.fitBeats <= 0.0, "pick FIT is one undo step");
+        pg->applyPickMenuItem(61 + fitIndex(1.0));
+        CHECK(pp[8].s.fitBeats == 1.0 && pp[9].s.fitBeats == 1.0 && pp[10].s.fitBeats == 1.0, "pick menu: 1 beat for all");
+        const int groupOf0 = pp[0].s.chokeGroup;
+        pg->applyPickMenuItem(35);
+        CHECK(pp[8].s.chokeGroup == 5 && pp[9].s.chokeGroup == 5 && pp[10].s.chokeGroup == 5 && pp[0].s.chokeGroup == groupOf0,
+              "pick menu: cut group for the picked pads only");
+        pg->applyPickMenuItem(3);
+        CHECK(pp[8].s.loop && pp[9].s.loop && pp[10].s.loop, "pick menu: loop for all");
+        deep(*pg, "GATE")->onClick();
+        CHECK(pp[8].s.playMode == (int) PlayMode::Gate && pp[10].s.playMode == (int) PlayMode::Gate, "the pad strip changes every picked pad");
+        shiftClick(9); pump(20);
+        CHECK(proc->editTargets() == std::vector<int>({ 8, 10 }), "Shift+click again unpicks");
+        ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)); pump(20);
+        CHECK(proc->ui.padSel.empty() && !proc->editIsGroup(), "Esc deselects");
+        // the BANK button's right-click menu: FIT for every pad of the bank
+        proc->assignToPad(kPadsPerBank, 0, 0, 24000); // B01: another bank
+        pg->applyBankMenuItem(0, 61 + fitIndex(2.0)); // 2 beats
+        bool allFit = true, any = false;
+        for (int p = 0; p < kPadsPerBank; ++p) if (pp[(size_t) p].assigned) { any = true; allFit = allFit && pp[(size_t) p].s.fitBeats == 2.0; }
+        CHECK(any && allFit, "bank menu: FIT 2 beats for every pad of the bank");
+        CHECK(pp[(size_t) kPadsPerBank].s.fitBeats <= 0.0, "bank menu: other banks stay");
+        proc->project.undo();
+        CHECK(pp[8].s.fitBeats == 1.0, "bank FIT is one undo step");
+        proc->clearPad(kPadsPerBank);
+        for (int p : { 8, 9, 10 }) proc->clearPad(p);
+    }
     proc->project.edit("ev", [](ProjectState& s) { s.settings.patternBars = 2; s.events.clear(); PatternEvent e; e.id = newId(); e.pad = 0; s.events.push_back(e); });
     juce::String err;
     const auto wavF = proc->writeDragFile(false, err), midF = proc->writeDragFile(true, err);
@@ -464,15 +544,82 @@ int main(int argc, char** argv)
         proc->ui.view = 0; ed.reset(); ed.reset(proc->createEditor()); ed->setSize(1440, 880);
         proc->setPadsFit({ 0 }, 0.0);
         const auto s0 = pads[0].start, e0 = pads[0].end;
-        const double bpmWant = want * 60.0 / ((double) (e0 - s0) / sr);
         CHECK(proc->setSourceTempoFromPiece(0, s0, e0, want), "tempo from the piece");
+        // its edges may have moved onto the attacks next to them (40 ms at most): the pad goes with them
+        const auto s1 = pads[0].start, e1 = pads[0].end;
+        CHECK(std::abs((double) (s1 - s0)) < 0.041 * sr && std::abs((double) (e1 - e0)) < 0.041 * sr, "the piece's edges move 40 ms at most");
+        const double bpmWant = want * 60.0 / ((double) (e1 - s1) / sr);
         const auto g = proc->gridForSource(0);
-        CHECK(!g.tentative && std::abs(g.bpm - bpmWant) < 1e-6 && std::abs(g.originFrame() - (double) s0) < 1.0, "the whole sample gets its tempo and beat 1");
+        CHECK(!g.tentative && std::abs(g.bpm - bpmWant) < 1e-6 && std::abs(g.originFrame() - (double) s1) < 1.0, "the whole sample gets its tempo and beat 1");
         settle();
         CHECK(std::abs(proc->padSoundSeconds(0) - seconds(want)) < 0.0005, "with the tempo of the sample the piece lasts the same without FIT");
         shot("fit_source_tempo.png");
         CHECK(!proc->setSourceTempoFromPiece(0, s0, s0 + (int64_t) (0.01 * sr), 64.0), "an impossible tempo is refused");
         ed->setSize(1100, 700); shot("fit_small.png");
+    }
+    {
+        // ---- 10. tempo from a pad: the grid runs through the hits; silence at a pad's start goes
+        // a made-up loop: 0.5 s of silence, then a hit every beat at exactly 100 BPM
+        const double sr = 44100.0, beat = 0.6, lead = 0.5;
+        juce::AudioBuffer<float> clicks(2, (int) (sr * 12.0));
+        clicks.clear();
+        juce::Random rnd(7);
+        for (int k = 0; k < 18; ++k)
+            for (int i = 0; i < (int) (0.08 * sr); ++i)
+            {
+                const float v = (rnd.nextFloat() * 2.0f - 1.0f) * 0.8f * std::exp(-(float) i / (float) (0.015 * sr));
+                const int at = (int) ((lead + k * beat) * sr) + i;
+                if (at < clicks.getNumSamples()) for (int c = 0; c < 2; ++c) clicks.setSample(c, at, v);
+            }
+        const auto wav = out.getChildFile("clicks_100bpm.wav");
+        wav.deleteFile();
+        {
+            std::unique_ptr<juce::AudioFormatWriter> w(juce::WavAudioFormat().createWriterFor(new juce::FileOutputStream(wav), sr, 2, 24, {}, 0));
+            w->writeFromAudioSampleBuffer(clicks, 0, clicks.getNumSamples());
+        }
+        proc->loadSource(1, wav);
+        for (int i = 0; i < 400 && proc->isSourceLoading(1); ++i) pump(50);
+        pump(300);
+        const auto d1 = proc->project.sourceDataForSlot(1);
+        CHECK(d1 != nullptr && d1->numFrames > 0, "click loop loaded");
+        if (d1 != nullptr)
+        {
+            const double fsr = d1->sampleRate;
+            auto at = [&](double s) { return (int64_t) std::llround(s * fsr); };
+            // a pad that plays to the end, its edges a little beside the hits (as a hand puts them)
+            proc->assignToPad(40, 1, at(lead - 0.025), d1->numFrames);
+            proc->assignToPad(41, 1, at(lead + 4 * beat + 0.02), d1->numFrames);
+            CHECK(proc->padPieceEnd(40) == at(lead + 4 * beat + 0.02), "a pad that plays to the end: its piece ends at the next pad");
+            bool fourBeats = false;
+            for (const auto& c : proc->padTempoChoices(40)) fourBeats = fourBeats || (c.beats == 4.0 && std::abs(c.bpm - 100.0) < 0.3);
+            CHECK(fourBeats, "TEMPO FROM PAD offers: 1 bar -> 100 BPM");
+            CHECK(proc->setSourceTempoFromPad(40, 4.0), "tempo from the pad");
+            const auto g = proc->gridForSource(1);
+            CHECK(std::abs(g.bpm - 100.0) < 0.3, "SRC BPM 100, got " + std::to_string(g.bpm));
+            double worst = 0.0;
+            for (int k = 0; k < 16; ++k) worst = std::max(worst, std::abs(g.originFrame() + k * g.framesPerBeat() - (lead + k * beat) * fsr) / fsr);
+            CHECK(worst < 0.006, "the grid runs through every hit (16 beats), worst " + std::to_string(worst * 1000.0) + " ms");
+            // beat 1 alone
+            proc->project.edit("off", [](ProjectState& s) { s.sources[1].originOverride = 0.0; });
+            proc->assignToPad(42, 1, at(lead + 2 * beat - 0.03), at(lead + 3 * beat));
+            proc->setBeatOneAtPad(42);
+            CHECK(std::abs(proc->project.state().sources[1].originOverride - (lead + 2 * beat)) < 0.004, "beat 1 on the pad's attack");
+            // silence at the start of a pad
+            proc->assignToPad(43, 1, 0, at(lead + beat));
+            proc->trimPadSilence({ 43 });
+            const double st43 = (double) proc->project.state().pads[43].start / fsr;
+            CHECK(st43 > lead - 0.004 && st43 <= lead, "CUT SILENCE: the pad starts at its first sound, got " + std::to_string(st43));
+            proc->project.undo();
+            CHECK(proc->project.state().pads[43].start == 0, "CUT SILENCE is one undo step");
+            proc->trimPadSilence({ 42, 43 });
+            CHECK(proc->project.state().pads[42].start >= at(lead + 2 * beat - 0.003) && proc->project.state().pads[43].start > at(lead - 0.004),
+                  "CUT SILENCE on several pads");
+            proc->ui.view = 1; proc->ui.selectedPad = proc->ui.editingPad = 40;
+            ed.reset(); ed.reset(proc->createEditor()); ed->setSize(1440, 880);
+            shot("tempo_from_pad.png");
+            proc->ui.editingPad = -1;
+            for (int p : { 40, 41, 42, 43 }) proc->clearPad(p);
+        }
     }
     ed.reset();
     std::cout << (checks - failures) << "/" << checks << " app checks passed\n";
